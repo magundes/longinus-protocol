@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://longinus.protocol/schemas/lng-v0.1.json",
+  "title": "Pacote Cognitivo .lng — Protocolo Longinus Fase 1",
+  "description": "Unidade mínima de conhecimento destilado, sanitizado e destinado ao brain_publico após auditoria. Em quarentena, score_balanca e assinatura_no são placeholders.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "versao_protocolo",
+    "dominio_semantico",
+    "tags_afinidade",
+    "conteudo_destilado",
+    "hash_sha256",
+    "score_balanca",
+    "provas_deterministicas",
+    "assinatura_no",
+    "estado",
+    "criado_em"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^lng-[0-9a-f]{16}$",
+      "description": "Identificador único do pacote."
+    },
+    "versao_protocolo": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-z0-9.]+)?$",
+      "description": "Versão do protocolo que gerou o pacote."
+    },
+    "dominio_semantico": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)*$",
+      "description": "Chave de shard semântico (ex.: engenharia_de_dados, seguranca.criptografia)."
+    },
+    "tags_afinidade": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_.-]+$",
+        "minLength": 2
+      }
+    },
+    "conteudo_destilado": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resumo", "markdown"],
+      "properties": {
+        "resumo": {"type": "string", "minLength": 1, "maxLength": 400},
+        "markdown": {"type": "string", "minLength": 1},
+        "linguagem": {"type": "string"}
+      }
+    },
+    "hash_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 do JSON canônico do pacote excluindo hash_sha256 e assinatura_no."
+    },
+    "score_balanca": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["consenso", "divergencia", "motores"],
+      "properties": {
+        "consenso": {"type": "number", "minimum": 0, "maximum": 1},
+        "divergencia": {"type": "number", "minimum": 0, "maximum": 1},
+        "motores": {
+          "type": "array",
+          "minItems": 2,
+          "items": {"type": "string"}
+        }
+      },
+      "description": "Null enquanto o pacote está em quarentena (Fase 1). Preenchido pela Balança de Auditoria multi-motor."
+    },
+    "provas_deterministicas": {
+      "type": "object",
+      "required": [
+        "schema_valido",
+        "hash_valido",
+        "sintaxe_valida",
+        "motor",
+        "modelo",
+        "tokens",
+        "latencia_ms",
+        "tentativas",
+        "sanitizacao"
+      ],
+      "properties": {
+        "schema_valido": {"type": "boolean"},
+        "hash_valido": {"type": "boolean"},
+        "sintaxe_valida": {"type": "boolean"},
+        "motor": {"type": "string", "minLength": 1},
+        "modelo": {"type": "string", "minLength": 1},
+        "tokens": {"type": "integer", "minimum": 0},
+        "latencia_ms": {"type": "number", "minimum": 0},
+        "tentativas": {"type": "integer", "minimum": 1},
+        "sanitizacao": {
+          "type": "object",
+          "required": ["redacoes", "categorias"],
+          "properties": {
+            "redacoes": {"type": "integer", "minimum": 0},
+            "categorias": {"type": "object"}
+          }
+        }
+      }
+    },
+    "assinatura_no": {
+      "type": "string",
+      "pattern": "^(PENDENTE_AUDITORIA|[0-9a-f]{64,128})$",
+      "description": "PENDENTE_AUDITORIA em quarentena; assinatura criptográfica do nó após aprovação."
+    },
+    "estado": {
+      "type": "string",
+      "enum": ["quarentena", "em_auditoria", "auditado", "publicado", "rejeitado"]
+    },
+    "criado_em": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    }
+  }
+}

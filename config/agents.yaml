@@ -1,0 +1,35 @@
+# Configuração dos Três Agentes Principais — Protocolo Longinus
+# Arquitetura de Soberania, Auditoria e Destilação Cognitiva
+
+agents:
+  adam:
+    nome: "Adam"
+    papel: "Soberania, Sanitização e Roteamento Stateless"
+    descricao: "Responsável pelo Brain Privado, sanitização estrita de entrada (remoção de PII, caminhos e credenciais) e despacho stateless de prompts limpos para os motores externos."
+    permissoes:
+      leitura: ["brain_privado/", "quarentena/"]
+      escrita: ["quarentena/"]
+      acesso_externo: true
+      acesso_brain_publico: false
+
+  lilith:
+    nome: "Lilith"
+    papel: "Crivo Adversarial, Balança de Auditoria e Validação Determinística"
+    descricao: "Responsável pela auditoria cruzada em quarentena, detecção de alucinações ou vazamentos residuais, testes determinísticos de sintaxe (AST) e poder de veto (rejeição para quarentena/rejeitados/)."
+    permissoes:
+      leitura: ["quarentena/"]
+      escrita: ["quarentena/rejeitados/"]
+      acesso_externo: true
+      acesso_brain_publico: false
+      poder_de_veto: true
+
+  eva:
+    nome: "Eva"
+    papel: "Destilação, Selagem Criptográfica e Evolução Semântica"
+    descricao: "Responsável por empacotar o conhecimento aprovado em .lng, gerar a assinatura criptográfica local do nó, e indexar/promover os pacotes para o Brain Público por domínio semântico (Semantic Sharding)."
+    permissoes:
+      leitura: ["quarentena/"]
+      escrita: ["brain_publico/"]
+      acesso_externo: false
+      acesso_brain_publico: true
+      selagem_criptografica: true
