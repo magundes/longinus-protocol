@@ -1,4 +1,4 @@
-"""Servidor MCP JSON-RPC (Stdio) nativo do Protocolo Longinus (Read-Only sobre brain_publico)."""
+"""Native JSON-RPC (Stdio) MCP Server of the Longinus Protocol (Read-Only over brain_publico)."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ import crivo_deterministico as crivo
 
 
 def status_no_longinus() -> dict:
-    """Retorna contagem de pacotes .lng selados e verifica se a assinatura criptográfica está ativa e válida."""
+    """Returns the count of sealed .lng packages and checks whether the cryptographic signature is active and valid."""
     if not BRAIN_PUBLICO.exists():
         return {"pacotes_selados": 0, "assinaturas_ativas": False, "shards": [], "detalhes": []}
 
@@ -46,7 +46,7 @@ def status_no_longinus() -> dict:
 
 
 def consultar_conhecimento_longinus(termo: str, limite: int = 5) -> list:
-    """Busca por palavra-chave nos pacotes .lng de brain_publico/ sem jamais acessar o cofre privado."""
+    """Searches by keyword in brain_publico/ .lng packages without ever accessing the private vault."""
     if not BRAIN_PUBLICO.exists() or not termo:
         return []
 
@@ -59,6 +59,8 @@ def consultar_conhecimento_longinus(termo: str, limite: int = 5) -> list:
             break
         try:
             dados = json.loads(p.read_text(encoding="utf-8"))
+            if not crivo.verificar_assinatura_no(dados, base_dir=ROOT):
+                raise ValueError(f"Tampered package detected: {p.name}")
             conteudo_md = dados.get("conteudo_destilado", {}).get("markdown", "")
             dominio = dados.get("dominio_semantico", "")
             tags = " ".join(dados.get("tags_afinidade", []))
@@ -81,16 +83,16 @@ def consultar_conhecimento_longinus(termo: str, limite: int = 5) -> list:
 
 TOOLS = {
     "status_no_longinus": {
-        "description": "Retorna contagem de pacotes .lng selados e verifica assinatura_no criptográfica real.",
+        "description": "Returns the count of sealed .lng packages and checks the real cryptographic assinatura_no.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     "consultar_conhecimento_longinus": {
-        "description": "Busca por palavra-chave nos pacotes .lng de brain_publico/ sem acessar o cofre privado.",
+        "description": "Searches by keyword in brain_publico/ .lng packages without accessing the private vault.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "termo": {"type": "string", "description": "Termo de busca"},
-                "limite": {"type": "integer", "description": "Limite de resultados", "default": 5},
+                "termo": {"type": "string", "description": "Search term"},
+                "limite": {"type": "integer", "description": "Result limit", "default": 5},
             },
             "required": ["termo"],
         },

@@ -1,16 +1,16 @@
-"""Conector Read-Only de Vault Externo — Protocolo Longinus (agente Adam).
+"""Read-Only External Vault Connector — Longinus Protocol (agent Adam).
 
-Permite ao nó estacionário montar um cofre Markdown externo (Obsidian,
-Logseq ou pasta local) em modo ESTRITAMENTE READ-ONLY como fonte de
-ingestão para o Adam.
+Allows the stationary node to mount an external Markdown vault (Obsidian,
+Logseq, or local folder) in STRICTLY READ-ONLY mode as an ingestion source
+for Adam.
 
-Garantias:
-  * NENHUMA escrita, movimentação ou exclusão na pasta original do usuário;
-  * Exclusão obrigatória de pastas sensíveis (.obsidian, _backups*, diario*...);
-  * Ingestão incremental via config/ingest_state.json (rel_path -> sha256);
-  * Notas .md elegíveis passam por limpeza (frontmatter YAML, wikilinks,
-    anexos locais) e entram no pipeline padrão Adam -> quarentena ->
-    Lilith (Balança + Crivo) -> Eva (selagem + brain_publico).
+Guarantees:
+  * NO writing, moving, or deleting in the user's original folder;
+  * Mandatory exclusion of sensitive folders (.obsidian, _backups*, diario*...);
+  * Incremental ingestion via config/ingest_state.json (rel_path -> sha256);
+  * Eligible .md notes go through cleanup (YAML frontmatter, wikilinks,
+    local attachments) and enter the standard pipeline Adam -> quarantine ->
+    Lilith (Balance + Screening) -> Eva (sealing + brain_publico).
 """
 from __future__ import annotations
 
@@ -169,7 +169,7 @@ def inicializar_no(
     elif modo_norm == "carregar":
         modo_norm = "carregar-vault"
     if modo_norm not in ("novo-vault", "carregar-vault"):
-        raise ValueError(f"modo inválido: {modo!r} (use 'novo-vault' ou 'carregar-vault')")
+        raise ValueError(f"invalid mode: {modo!r} (use 'novo-vault' or 'carregar-vault')")
 
     _criar_arvore_base(base)
     _copiar_configs_padrao_se_ausentes(base)
@@ -180,10 +180,10 @@ def inicializar_no(
     vault_resolvido = ""
     if modo_norm == "carregar-vault":
         if not vault_path:
-            raise ValueError("--vault-path é obrigatório no modo carregar-vault")
+            raise ValueError("--vault-path is required in carregar-vault mode")
         vp = Path(vault_path).expanduser()
         if not vp.exists() or not vp.is_dir():
-            raise ValueError(f"vault_path inválido ou ausente: {vault_path}")
+            raise ValueError(f"Invalid or missing vault_path: {vault_path}")
         vault_resolvido = str(vp.resolve())
 
     montagem = {
@@ -220,7 +220,7 @@ def limpar_nota_markdown(texto: str) -> str:
 
 
 def compactar_texto_limpo(texto: str, max_chars: int = 3500) -> str:
-    """Compacta o texto limpo para no máximo max_chars, preservando títulos e bullets principais."""
+    """Compacts cleaned text to at most max_chars, preserving headings and main bullets."""
     if len(texto) <= max_chars:
         return texto
     linhas = texto.splitlines()
@@ -311,7 +311,7 @@ def _slug(valor: str) -> str:
 
 
 def selecionar_round_robin(notas_por_pasta: dict[str, list], limite: int) -> list:
-    """Seleciona notas alternando entre pastas (Round-Robin) até atingir o limite."""
+    """Selects notes alternating between folders (Round-Robin) until the limit is reached."""
     filas = [deque(notas) for notas in notas_por_pasta.values() if notas]
     selecionadas = []
     while filas and len(selecionadas) < limite:
@@ -322,6 +322,74 @@ def selecionar_round_robin(notas_por_pasta: dict[str, list], limite: int) -> lis
     return selecionadas
 
 
+def _config_hash(config: dict) -> str:
+    """Deterministic hash of relevant configuration (includes nomes_proprios)."""
+    base_cfg = {
+        "nomes_proprios": sorted(config.get("nomes_proprios", []) or []),
+        "versao_protocolo": config.get("versao_protocolo", ""),
+        "motores": config.get("motores", []),
+    }
+    return hashlib.sha256(json.dumps(base_cfg, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _carregar_estado_ingestao(estado_path: Path) -> tuple[dict, str | None]:
+    """Loads state in the new format {config_hash, notas:{rel:{sha256,package_id}}},
+    while remaining backward-compatible with the legacy rel_posix -> sha256 format."""
+    if not estado_path.exists():
+        return {}, None
+    try:
+        bruto = json.loads(estado_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}, None
+    if not isinstance(bruto, dict):
+        return {}, None
+    if "notas" in bruto and isinstance(bruto["notas"], dict):
+        notas = {}
+        for rel, val in bruto["notas"].items():
+            if isinstance(val, dict):
+                notas[rel] = {"sha256": val.get("sha256", ""), "package_id": val.get("package_id")}
+            elif isinstance(val, str):
+                notas[rel] = {"sha256": val, "package_id": None}
+        return notas, bruto.get("config_hash")
+    notas = {}
+    for rel, val in bruto.items():
+        if rel == "config_hash":
+            continue
+        if isinstance(val, str):
+            notas[rel] = {"sha256": val, "package_id": None}
+        elif isinstance(val, dict):
+            notas[rel] = {"sha256": val.get("sha256", ""), "package_id": val.get("package_id")}
+    return notas, bruto.get("config_hash")
+
+
+def _remover_pacote_publicado(base: Path, package_id: str | None) -> int:
+    """Removes the published package (.lng/.md) and the corresponding semantic index entry."""
+    if not package_id:
+        return 0
+    removidos = 0
+    pub = base / "brain_publico"
+    if pub.exists():
+        for ext in (".lng", ".md"):
+            for alvo in pub.rglob(f"{package_id}{ext}"):
+                try:
+                    alvo.unlink()
+                    removidos += 1
+                except Exception:  # noqa: BLE001
+                    pass
+        indice_path = pub / "indice_semantico.json"
+        if indice_path.exists():
+            try:
+                indice = json.loads(indice_path.read_text(encoding="utf-8"))
+                pacotes = indice.get("pacotes", [])
+                novos = [p for p in pacotes if p.get("id") != package_id]
+                if len(novos) != len(pacotes):
+                    indice["pacotes"] = novos
+                    indice_path.write_text(json.dumps(indice, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+    return removidos
+
+
 def sincronizar_vault(
     base_dir: Path | str,
     limite: int | None = None,
@@ -329,43 +397,47 @@ def sincronizar_vault(
     limiar_balanca: float = 0.80,
     verbose: bool = True,
 ) -> dict:
-    """Executa a ingestão incremental e justa (Round-Robin por pasta) de notas elegíveis."""
+    """Runs fair incremental ingestion (Round-Robin per folder) of eligible notes."""
     base = Path(base_dir)
     montagem = carregar_montagem(base)
+    config = sr.carregar_config(base)
     modo = montagem.get("modo", "")
     if modo not in ("carregar-vault", "carregar"):
         if verbose:
-            print("[ADAM] Modo ativo é novo-vault (nenhum vault externo montado). Nada a sincronizar.")
+            print("[ADAM] Active mode is new-vault (no external vault mounted). Nothing to synchronize.")
         return {"processadas": 0, "ignoradas": 0, "rejeitadas": 0, "bloqueadas": 0, "notas_no_vault": 0}
 
     vault_path = Path(str(montagem.get("vault_path") or ""))
     if not str(vault_path) or not vault_path.exists() or not vault_path.is_dir():
-        raise ValueError(f"vault_path inválido ou ausente: {vault_path}")
+        raise ValueError(f"Invalid or missing vault_path: {vault_path}")
 
     estado_path = base / "config" / "ingest_state.json"
     estado_path.parent.mkdir(parents=True, exist_ok=True)
-    if estado_path.exists():
-        try:
-            estado = json.loads(estado_path.read_text(encoding="utf-8"))
-            if not isinstance(estado, dict):
-                estado = {}
-        except Exception:  # noqa: BLE001
-            estado = {}
-    else:
-        estado = {}
+    notas_estado, config_hash_salvo = _carregar_estado_ingestao(estado_path)
+    config_hash_atual = _config_hash(config)
+    config_mudou = config_hash_salvo != config_hash_atual
 
     todas = sorted(vault_path.rglob("*.md"))
+    todas_rel = {n.relative_to(vault_path).as_posix() for n in todas}
+    pacotes_removidos = 0
+    if notas_estado:
+        # Prune deleted vault notes: remove the previously published package
+        for rel_apagado in list(notas_estado.keys()):
+            if rel_apagado not in todas_rel:
+                entrada_old = notas_estado.get(rel_apagado) or {}
+                _remover_pacote_publicado(base, entrada_old.get("package_id") if isinstance(entrada_old, dict) else None)
+                notas_estado.pop(rel_apagado, None)
     if verbose:
-        print(f"[ADAM] Montagem Read-Only ativa em: {vault_path}")
-        print(f"[ADAM] Notas .md encontradas no vault: {len(todas)}")
+        print(f"[ADAM] Active Read-Only mount at: {vault_path}")
+        print(f"[ADAM] .md notes found in vault: {len(todas)}")
 
-    # Agrupa notas elegíveis por pasta pai para distribuição Round-Robin justa
+    # Group eligible notes by parent folder for fair Round-Robin distribution
     notas_por_pasta: dict[str, list[Path]] = {}
     for nota in todas:
         rel_posix = nota.relative_to(vault_path).as_posix()
         if not _nota_elegivel_por_caminho(rel_posix, montagem):
             continue
-        # Lê apenas para checar tag se houver filtro
+        # Read-only tag check when a filter is configured
         if montagem.get("include_tags"):
             bruto_chk = nota.read_bytes()
             texto_chk = bruto_chk.decode("utf-8", errors="replace")
@@ -392,25 +464,63 @@ def sincronizar_vault(
         bruto = nota.read_bytes()
         sha = hashlib.sha256(bruto).hexdigest()
 
-        if estado.get(rel_posix) == sha:
+        entrada_anterior = notas_estado.get(rel_posix) or {}
+        if not isinstance(entrada_anterior, dict):
+            entrada_anterior = {"sha256": str(entrada_anterior), "package_id": None}
+        sha_anterior = entrada_anterior.get("sha256")
+        package_id_anterior = entrada_anterior.get("package_id")
+
+        if sha_anterior == sha and not config_mudou:
             ignoradas += 1
             continue
 
-        texto = bruto.decode("utf-8", errors="replace")
+        # Edited note or changed config_hash: remove previously published package before reprocessing
+        if package_id_anterior and (sha_anterior != sha or config_mudou):
+            _remover_pacote_publicado(base, package_id_anterior)
+
+        if bruto.startswith(b'\xff\xfe') or bruto.startswith(b'\xfe\xff'):
+            encoding = 'utf-16'
+        elif bruto.startswith(b'\xef\xbb\xbf'):
+            encoding = 'utf-8-sig'
+        else:
+            encoding = 'utf-8'
+        try:
+            texto = bruto.decode(encoding)
+        except Exception:
+            texto = bruto.decode('utf-8', errors='replace')
+
         texto_limpo = limpar_nota_markdown(texto)
         if not texto_limpo.strip():
             continue
-        texto_limpo = compactar_texto_limpo(texto_limpo, max_chars=3500)
+
+        nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
+        tipos_res = sr.detectar_tipos(texto_limpo, nomes)
+        if tipos_res:
+            bloqueadas += 1
+            aviso = f"{rel_posix} -> type: {tipos_res[0]}"
+            bloqueios.append(aviso)
+            notas_estado.pop(rel_posix, None)
+            if verbose:
+                print(f"[ADAM] BLOCKED BY PRIVACY POLICY (pre-compaction): {aviso}")
+            continue
+
+        texto_sanitizado_completo, _ = sr.sanitizar(texto_limpo, nomes)
+        texto_limpo = compactar_texto_limpo(texto_sanitizado_completo, max_chars=3500)
 
         rel_path = Path(rel_posix)
-        dominio = _slug(rel_path.parent.name or "vault_ingestao")
-        tags_nota = [_slug(rel_path.stem)]
-        if rel_path.parent.name:
-            tags_nota.append(_slug(rel_path.parent.name))
+        parent_name = rel_path.parent.name
+        stem_name = rel_path.stem
+        clean_parent, _ = sr.sanitizar(parent_name, nomes) if parent_name else ("", {})
+        clean_stem, _ = sr.sanitizar(stem_name, nomes) if stem_name else ("", {})
+
+        dominio = _slug(clean_parent or "vault_ingestao")
+        tags_nota = [_slug(clean_stem)]
+        if clean_parent:
+            tags_nota.append(_slug(clean_parent))
         tags_nota = sorted({t for t in tags_nota if len(t) >= 2}) or ["vault"]
 
         if verbose:
-            print(f"[ADAM] Ingerindo nota nova/modificada (Round-Robin Read-Only): {rel_posix}")
+            print(f"[ADAM] Ingesting new/modified note (Round-Robin Read-Only): {rel_posix}")
 
         try:
             resultado = sr.processar_prompt_bruto(
@@ -419,17 +529,18 @@ def sincronizar_vault(
                 tags_afinidade=tags_nota,
                 base_dir=base,
                 offline=offline,
+                caminho_relativo=rel_posix,
             )
         except RuntimeError as exc:
             bloqueadas += 1
-            aviso = f"{rel_posix} -> tipo: {getattr(exc, 'tipo', 'DESCONHECIDO')}"
+            aviso = f"{rel_posix} -> type: {getattr(exc, 'tipo', 'UNKNOWN')}"
             bloqueios.append(aviso)
             if verbose:
-                print(f"[ADAM] BLOQUEADO POR PRIVACIDADE: {aviso}")
+                print(f"[ADAM] BLOCKED BY PRIVACY POLICY: {aviso}")
             continue
         lng_path = Path(resultado["caminho"])
         if verbose:
-            print(f"[ADAM] Sanitização e despacho concluídos -> {lng_path.name} em quarentena.")
+            print(f"[ADAM] Sanitization and dispatch completed -> {lng_path.name} in quarantine.")
 
         try:
             pacote_auditado = balanca.auditar_pacote(
@@ -437,36 +548,38 @@ def sincronizar_vault(
             )
         except RuntimeError as exc:
             bloqueadas += 1
-            aviso = f"{rel_posix} -> tipo: {getattr(exc, 'tipo', 'DESCONHECIDO')}"
+            aviso = f"{rel_posix} -> type: {getattr(exc, 'tipo', 'UNKNOWN')}"
             bloqueios.append(aviso)
             if verbose:
-                print(f"[LILITH] BLOQUEADO POR PRIVACIDADE: {aviso}")
+                print(f"[LILITH] BLOCKED BY PRIVACY POLICY: {aviso}")
             continue
         if pacote_auditado.get("estado") == "rejeitado":
             rejeitadas += 1
             if verbose:
                 score = (pacote_auditado.get("score_balanca") or {}).get("consenso", 0.0)
-                print(f"[LILITH] VETO APLICADO (score {score}) para {rel_posix}.")
-            estado[rel_posix] = sha
+                print(f"[LILITH] VETO APPLIED (score {score}) for {rel_posix}.")
+            notas_estado[rel_posix] = {"sha256": sha, "package_id": None}
             continue
 
         if verbose:
             score = (pacote_auditado.get("score_balanca") or {}).get("consenso", 0.0)
-            print(f"[LILITH] Aprovado na Balança (score {score}); validação determinística OK.")
+            print(f"[LILITH] Approved by Balance (score {score}); deterministic validation OK.")
 
         pacote_selado = crivo.aplicar_crivo(pacote_auditado, base_dir=base)
         destino = promotor.promover_pacote(pacote_selado, caminho_origem=lng_path, base_dir=base)
         if verbose:
-            print(f"[EVA] Pacote selado, assinado e promovido para: {destino}")
+            print(f"[EVA] Package sealed, signed, and promoted to: {destino}")
 
-        estado[rel_posix] = sha
+        pacote_id_novo = pacote_selado.get("id") or resultado.get("pacote", {}).get("id")
+        notas_estado[rel_posix] = {"sha256": sha, "package_id": pacote_id_novo}
         processadas += 1
 
-    estado_path.write_text(json.dumps(estado, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    estado_novo = {"config_hash": config_hash_atual, "notas": notas_estado}
+    estado_path.write_text(json.dumps(estado_novo, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     if verbose:
-        print(f"[ADAM] Ingestão incremental Round-Robin concluída: {processadas} processada(s), {ignoradas} ignorada(s), {rejeitadas} rejeitada(s), {bloqueadas} bloqueada(s) por privacidade.")
+        print(f"[ADAM] Round-Robin incremental ingestion completed: {processadas} processed, {ignoradas} ignored, {rejeitadas} rejected, {bloqueadas} blocked by privacy.")
         for aviso in bloqueios:
-            print(f"[ADAM] BLOQUEIO_DE_PRIVACIDADE: {aviso}")
+            print(f"[ADAM] PRIVACY_BLOCK: {aviso}")
     return {
         "processadas": processadas,
         "ignoradas": ignoradas,

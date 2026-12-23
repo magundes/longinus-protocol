@@ -1,38 +1,44 @@
-# Security Policy
+# Security Policy — Longinus Protocol
 
-## Supported Versions
+## Threat Model
 
-| Version | Supported |
-| :--- | :--- |
-| `v2.6.1-freeze` | ✅ Current pre-pilot release |
-| Earlier snapshots / drafts | ❌ Not supported |
+Longinus is a local-first tamper-evident knowledge pipeline. Its sanitization and
+audit layers are **defense in depth against accidental leakage** before a package
+is sealed (`.lng`) or exposed through MCP/LLM tooling:
+
+- accidental inclusion of personal data, credentials, API keys, private keys, or
+  local filesystem paths in a note or prompt;
+- accidental egress of sensitive fragments to external engines or auditors;
+- accidental publication of an unreviewed package to `brain_publico/`.
+
+The local node is not a boundary against an attacker who already controls the
+machine, the Python process, or the user's filesystem. It does not claim to make
+arbitrary content safe for public disclosure.
+
+## Known Limitations
+
+- Regex patterns plus structural validators (checksums, Luhn, MOD-97, MRZ check
+  digits) reduce false positives and catch common formats, but they **do not
+  replace human review** before publishing anything sensitive.
+- Deliberate obfuscation (encoding tricks, splitting values across files, custom
+  codebooks, images, or non-text formats) is not fully covered.
+- Names, nicknames, addresses, and other free-form personal data are only
+  detected when they appear in the configured `nomes_proprios` list or match a
+  structured pattern.
+- A valid checksum or redaction result is not proof that content is non-sensitive
+  or that a document is authentic.
+- `--dry-run`, offline mode, and the Balance audit are safeguards, not a
+  guarantee; operators remain responsible for what they publish.
 
 ## Reporting a Vulnerability
 
-**Use GitHub Security Advisories exclusively** — open the repository's **Security** tab and choose **Report a vulnerability** (private advisory). **Do not open a public issue** for sanitization bypasses, network egress leaks, or any report that includes sensitive data.
+Please report suspected bypasses or leaks privately to the maintainer with:
 
-Never include real credentials, ID numbers, vault content, or personal data in the report. Use synthetic examples that reproduce the behavior.
+1. a minimal, **synthetic** reproduction (never include real credentials or
+   personal data);
+2. the command or API call used;
+3. the observed output versus the expected behavior.
 
-A useful report includes:
-* Affected version (`v2.6.1-freeze`) and operating system;
-* Minimal reproduction (command, note content or synthetic input, expected vs. observed);
-* Impact and whether it is reachable in `--offline` or only with `--live`;
-* Any proposed fix, if available.
-
-## Scope and Declared Limits
-
-**Sanitization model.** Redaction is deterministic: regular expressions + check-digit validation (CPF, CNPJ, Luhn for credit cards) + the local `nomes_proprios` list from `config/node_config.json`. It uses no NLP/NER. False negatives on arbitrary internal codes, free-text postal addresses, unlisted names/nicknames, or indirect contextual data are **known limitations**, not critical vulnerabilities — unless a **declared pattern** (documented in the README / White Paper) fails to match or is bypassed.
-
-**Single Egress Gateway (high priority).** The only permitted network egress is `core/sanitizador_e_roteador.py` (`invocar_motor_externo()` / `RoteadorStateless.executar()`), which sanitizes input and output and fails closed on residual sensitive data. Any of the following is treated as a **high-priority vulnerability**:
-* an external network call made outside `core/sanitizador_e_roteador.py` (the AST test enforces this by construction);
-* sensitive data that is not redacted being sent in `--live` mode;
-* a way to make `offline=True` perform a network call or to skip the residual check;
-* a response from an external engine delivered back to the pipeline without passing the gateway's response sanitization.
-
-**Integrity seals.** Packets use a local `HMAC-SHA256` seal (`config/node_key.pem`) for tamper-evidence on disk. It is **not** a peer-to-peer signature and does not authenticate a packet to third parties. Asymmetric peer signatures (`Ed25519`) are planned for future multi-node releases and are not implemented in `v2.6.1-freeze`.
-
-**Out of scope:** missing features or planned work (federation, `Ed25519`, on-chain settlement), social engineering, physical access to the operator's machine, denial of service against the local HTTP portal, and vulnerabilities in third-party LLM providers or models.
-
-## Disclosure
-
-Please allow a reasonable window for investigation and a fix before any public disclosure. Findings and fixes will be credited as agreed in the advisory.
+A confirmed bypass is converted into a permanent adversarial test in
+`tests/` (or a dedicated security test module) and fixed before the next release.
+Do not open public issues containing raw keys, tokens, paths, or personal data.

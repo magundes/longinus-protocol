@@ -1,7 +1,7 @@
-"""Promotor e Indexador de Brain — Protocolo Longinus Fase 1.5/1.6.
+"""Brain Promoter and Indexer — Longinus Protocol Phase 1.5/1.6.
 
-Move pacotes auditados e assinados para brain_publico/<dominio_semantico>/,
-atualiza o indice_semantico.json e registra o crédito de mérito na Eva (ledger).
+Moves audited and signed packages to brain_publico/<dominio_semantico>/,
+updates indice_semantico.json, and records the merit credit in Eva (ledger).
 """
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ import ledger_recompensas as ledger
 
 
 def promover_pacote(pacote: dict, caminho_origem: Path | str | None = None, base_dir: Path | str | None = None) -> str:
-    """Move o pacote .lng e .md aprovado para brain_publico/<dominio_semantico>/, atualiza índice e credita mérito (Eva)."""
+    """Moves the approved .lng and .md package to brain_publico/<dominio_semantico>/, updates the index, and credits merit (Eva)."""
     base = Path(base_dir) if base_dir else ROOT
     dominio = pacote.get("dominio_semantico", "geral")
     
     shard_dir = base / "brain_publico" / dominio
     shard_dir.mkdir(parents=True, exist_ok=True)
 
-    # Garante estado "publicado" antes do cálculo final de hash e assinatura HMAC
+    # Ensures "publicado" state before final hash calculation and HMAC signature
     pacote["estado"] = "publicado"
     pacote["hash_sha256"] = sr.calcular_hash(pacote)
     pacote["provas_deterministicas"]["hash_valido"] = sr.verificar_integridade(pacote)
@@ -50,10 +50,10 @@ def promover_pacote(pacote: dict, caminho_origem: Path | str | None = None, base
                 if md_src.exists():
                     md_src.unlink()
 
-    # Atualiza índice semântico local
+    # Updates local semantic index
     _atualizar_indice_semantico(pacote, base)
 
-    # Eva registra a publicação no Livro-Razão de Mérito
+    # Eva records the publication in the Merit Ledger
     ledger.registrar_publicacao_lng(base, pacote)
 
     return str(destino_lng)

@@ -1,7 +1,7 @@
-"""Livro-Razão Local de Mérito (Ledger de Recompensas) — Protocolo Longinus.
+"""Local Merit Ledger (Reward Ledger) — Longinus Protocol.
 
-Registra créditos de escambo cognitivo (Day-1 Cognitive Barter) e histórico
-auditável append-only encadeado por hash SHA-256 (hash_evento_anterior -> hash_atual).
+Records cognitive barter credits (Day-1 Cognitive Barter) and an auditable
+append-only history chained by SHA-256 hash (hash_evento_anterior -> hash_atual).
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def inicializar_ledger(base_dir: Path | str) -> dict:
         "id": "ev-genesis",
         "tipo": "GENESIS",
         "timestamp": agora,
-        "dados": {"mensagem": "Gênesis do Livro-Razão de Mérito Longinus"},
+        "dados": {"mensagem": "Longinus Merit Ledger Genesis"},
         "hash_anterior": "0" * 64,
     }
     genesis["hash_atual"] = _calcular_hash_evento(genesis)
@@ -96,19 +96,19 @@ def verificar_integridade_ledger(base_dir: Path | str) -> tuple[bool, list[str]]
     erros: list[str] = []
 
     if not eventos:
-        return False, ["Ledger sem eventos"]
+        return False, ["Ledger has no events"]
 
     for i, ev in enumerate(eventos):
         esperado_hash = _calcular_hash_evento(ev)
         if ev.get("hash_atual") != esperado_hash:
-            erros.append(f"Evento #{i} ({ev.get('id')}): hash_atual adulterado")
+            erros.append(f"Event #{i} ({ev.get('id')}): current hash tampered")
         if i == 0:
             if ev.get("hash_anterior") != "0" * 64:
-                erros.append(f"Evento Gênesis #{i} com hash_anterior inválido")
+                erros.append(f"Genesis event #{i} has invalid previous hash")
         else:
             anterior = eventos[i - 1]
             if ev.get("hash_anterior") != anterior.get("hash_atual"):
-                erros.append(f"Quebra de cadeia no evento #{i} ({ev.get('id')})")
+                erros.append(f"Chain break at event #{i} ({ev.get('id')})")
 
     return (not erros), erros
 
@@ -121,7 +121,7 @@ def registrar_credito(base_dir: Path | str, valor: float, motivo: str) -> dict:
 
 
 def registrar_publicacao_lng(base_dir: Path | str, pacote: dict) -> dict:
-    """Credita pontos de contribuição proporcionalmente ao score_balanca (Eva)."""
+    """Credits contribution points proportionally to score_balanca (Eva)."""
     score = (pacote.get("score_balanca") or {}).get("consenso", 0.80)
     creditos = round(10.0 * float(score), 4)
 
@@ -144,14 +144,14 @@ def registrar_publicacao_lng(base_dir: Path | str, pacote: dict) -> dict:
 
 
 def registrar_consulta_shard(base_dir: Path | str, pacote_id: str, custo: float = 1.0) -> dict:
-    """Distribui mérito de consulta: 60% Produtor (Eva), 25% Auditor (Lilith), 15% Roteador (Adam)."""
+    """Distributes query merit: 60% Producer (Eva), 25% Auditor (Lilith), 15% Router (Adam)."""
     custo_f = float(custo)
     eva_60 = round(custo_f * 0.60, 4)
     lilith_25 = round(custo_f * 0.25, 4)
     adam_15 = round(custo_f * 0.15, 4)
 
     ledger = carregar_ledger(base_dir)
-    # Acumula mérito no saldo do nó pelas parcelas recebidas
+    # Accumulates merit in the node balance from received shares
     ganho_liquido = round(eva_60 + lilith_25 + adam_15, 4)
     ledger["saldo_creditos"] = round(float(ledger.get("saldo_creditos", 0.0)) + ganho_liquido, 4)
     ledger["total_consultas"] = int(ledger.get("total_consultas", 0)) + 1

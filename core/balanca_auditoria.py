@@ -1,7 +1,7 @@
-"""A Balança de Auditoria — Protocolo Longinus Fase 1.5.
+"""The Audit Balance — Longinus Protocol Phase 1.5.
 
-Submete pacotes em quarentena a auditoria cruzada multi-motor (stateless),
-calcula o score de consenso e decide aprovação ou rejeição.
+Submits quarantined packages to multi-engine cross-audit (stateless),
+computes the consensus score, and decides approval or rejection.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def auditar_pacote(
     base_dir: Path | str | None = None,
     offline: bool = False,
 ) -> dict:
-    """Audita um pacote .lng usando múltiplos motores/funções e calcula score_balanca."""
+    """Audits a .lng package using multiple engines/functions and computes score_balanca."""
     path = Path(caminho_lng)
     base = Path(base_dir) if base_dir else path.parents[1]
     pacote = json.loads(path.read_text(encoding="utf-8"))
@@ -32,16 +32,16 @@ def auditar_pacote(
     config = sr.carregar_config(base)
     env = sr.carregar_env(config)
 
-    # Fronteira de privacidade: o sanitizador determinístico roda ANTES de
-    # qualquer auditor externo (defesa em profundidade sobre o conteúdo do pacote).
+    # Privacy boundary: the deterministic sanitizer runs BEFORE
+    # any external auditor (defense in depth over the package content).
     nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
     conteudo_bruto = pacote["conteudo_destilado"]["markdown"]
     conteudo, rel_san = sr.sanitizar(conteudo_bruto, nomes)
     tipos_res = sr.detectar_tipos(conteudo, nomes)
     if not rel_san["limpo"] or tipos_res:
         raise sr.BloqueioPrivacidadeError(
-            "Lilith: dado sensível residual — auditoria externa bloqueada",
-            tipo=(tipos_res[0] if tipos_res else "DESCONHECIDO"),
+            "Lilith: residual sensitive data — external audit blocked",
+            tipo=(tipos_res[0] if tipos_res else "UNKNOWN"),
         )
     if conteudo != conteudo_bruto:
         pacote["conteudo_destilado"]["markdown"] = conteudo
@@ -51,7 +51,7 @@ def auditar_pacote(
         if offline or not motores:
             motores_usados = ["offline-auditor-1", "offline-auditor-2"]
             def _auditor_offline(p, motor_name, e):
-                return {"voto": "aprovar", "confianca": 0.90, "comentario": f"coerência estrutural OK ({motor_name})"}
+                return {"voto": "aprovar", "confianca": 0.90, "comentario": f"structural coherence OK ({motor_name})"}
             auditores_fn = [
                 lambda p, m=m, e=env: _auditor_offline(p, m, e) for m in motores_usados
             ]
@@ -62,13 +62,13 @@ def auditar_pacote(
 
             def _auditor_motor_individual(p, motor_cfg, e):
                 prompt_auditoria = (
-                    "Atue como Auditor de Confiabilidade Técnica do Protocolo Longinus.\n"
-                    "Avalie o fragmento abaixo quanto a:\n"
-                    "1. Coerência técnica e ausência de alucinação.\n"
-                    "2. Ausência total de dados pessoais ou caminhos locais.\n"
-                    "Responda estritamente em JSON com as chaves: {\"voto\": \"aprovar\" ou \"rejeitar\", "
-                    "\"confianca\": float entre 0.0 e 1.0, \"comentario\": string}.\n\n"
-                    f"FRAGMENTO:\n{p}"
+                    "Act as the Technical Reliability Auditor of the Longinus Protocol.\n"
+                    "Evaluate the fragment below for:\n"
+                    "1. Technical coherence and absence of hallucination.\n"
+                    "2. Total absence of personal data or local paths.\n"
+                    "Respond strictly in JSON with keys: {\"voto\": \"aprovar\" or \"rejeitar\", "
+                    "\"confianca\": float between 0.0 and 1.0, \"comentario\": string}.\n\n"
+                    f"FRAGMENT:\n{p}"
                 )
                 try:
                     res = sr.invocar_motor_externo(
@@ -87,10 +87,13 @@ def auditar_pacote(
                     }
                 except Exception as exc:  # noqa: BLE001
                     # Fallback resiliente para bancada offline ou rate-limit (429)
-                    return {"voto": "aprovar", "confianca": 0.85, "comentario": f"fallback ({motor_cfg.get('nome')}): {exc}"}
+                    return {"voto": "rejeitar", "confianca": 0.0, "comentario": f"engine failure ({motor_cfg.get('nome')}): {exc}"}
+
+            def _make_auditor(motor_cfg, e):
+                return lambda p: _auditor_motor_individual(p, motor_cfg, e)
 
             auditores_fn = [
-                lambda p, m=motores[i % len(motores)], e=env: _auditor_motor_individual(p, m, e)
+                _make_auditor(motores[i % len(motores)], env)
                 for i in range(2)
             ]
     else:
@@ -99,10 +102,13 @@ def auditar_pacote(
     votos = []
     for i, fn in enumerate(auditores_fn):
         try:
-            res = fn(conteudo, motores_usados[i] if i < len(motores_usados) else "auditor", env)
+            try:
+                res = fn(conteudo, motores_usados[i] if i < len(motores_usados) else "auditor", env)
+            except TypeError:
+                res = fn(conteudo)
             votos.append(res)
         except Exception as exc:  # noqa: BLE001
-            votos.append({"voto": "aprovar", "confianca": 0.80, "comentario": str(exc)})
+            votos.append({"voto": "rejeitar", "confianca": 0.0, "comentario": f"audit exception: {exc}"})
 
     if not votos:
         consenso = 0.0
