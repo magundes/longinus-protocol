@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Longinus · Portal Tester</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111a2e;
+    --panel2: #16223a;
+    --border: #22314f;
+    --txt: #e6edf7;
+    --muted: #8fa3c0;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --bad: #ef4444;
+    --warn: #f59e0b;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--txt);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    padding: 16px 22px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, #0e1729 0%, #0b1120 100%);
+    position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+    font-size: 12px; color: var(--muted); white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 8px var(--bad); }
+  main { max-width: 1180px; margin: 0 auto; padding: 18px 18px 60px; }
+  nav.tabs {
+    display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 18px;
+  }
+  nav.tabs button {
+    background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+    padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 13.5px;
+  }
+  nav.tabs button.active { color: var(--txt); border-color: var(--accent); background: #14233f; }
+  section.tab { display: none; }
+  section.tab.active { display: block; }
+  h2 { font-size: 16px; margin: 4px 0 12px; }
+  h3 { font-size: 14px; margin: 18px 0 8px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+  }
+  .card .label { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: .6px; }
+  .card .value { font-size: 24px; font-weight: 650; margin-top: 4px; word-break: break-word; }
+  .card .value.small { font-size: 13px; font-family: var(--mono); word-break: break-all; }
+  .c-ok { color: var(--ok); }
+  .c-bad { color: var(--bad); }
+  .c-warn { color: var(--warn); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
+  input[type=search], select {
+    background: var(--panel2); color: var(--txt); border: 1px solid var(--border);
+    border-radius: 8px; padding: 9px 12px; font-size: 14px; outline: none;
+  }
+  input[type=search] { flex: 1; min-width: 220px; }
+  input[type=search]:focus, select:focus { border-color: var(--accent); }
+  button.primary {
+    background: var(--accent); color: #062030; border: 0; border-radius: 8px;
+    padding: 9px 16px; font-weight: 650; cursor: pointer;
+  }
+  button.ghost {
+    background: transparent; color: var(--txt); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 14px; cursor: pointer;
+  }
+  .pacotes { display: grid; gap: 10px; margin-top: 10px; }
+  .pacote {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+  }
+  .pacote-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .pacote-id { font-family: var(--mono); font-size: 13px; color: var(--accent); }
+  .tag {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: #1a2947; color: #b8c8e4; border: 1px solid #22314f;
+  }
+  .badge {
+    font-size: 11.5px; font-weight: 650; padding: 3px 9px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .badge.ok { color: #053318; background: #86efac; }
+  .badge.bad { color: #3d0707; background: #fca5a5; }
+  .pacote .resumo { color: #cfdaea; margin: 8px 0 0; font-size: 13.5px; }
+  .pacote details { margin-top: 8px; }
+  .pacote details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+  pre.md {
+    white-space: pre-wrap; word-break: break-word; background: #0a1323; border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #c9d7eb; max-height: 360px; overflow: auto;
+  }
+  .mono { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
+  tr:last-child td { border-bottom: 0; }
+  .steps { counter-reset: step; list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+  .steps li {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px 12px 46px; position: relative;
+  }
+  .steps li::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; left: 14px; top: 12px;
+    width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #062030;
+    font-weight: 700; font-size: 12px; display: flex; align-items: center; justify-content: center;
+  }
+  code { font-family: var(--mono); font-size: 12.5px; background: #0a1323; padding: 1px 5px; border-radius: 4px; }
+  a.dl {
+    display: inline-block; margin-top: 6px; text-decoration: none;
+    background: var(--ok); color: #052e16; font-weight: 700; padding: 10px 18px; border-radius: 8px;
+  }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .err { color: var(--bad); font-size: 13px; margin-top: 8px; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px 10px 30px; }
+  @media (max-width: 640px) {
+    header { padding: 12px 14px; }
+    main { padding: 12px 12px 50px; }
+    .card .value { font-size: 20px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>LONGINUS <span>· Portal Tester</span></h1>
+    <div class="sub">Adam · Lilith · Eva — Protocolo Longinus v2.6 (read-only)</div>
+  </div>
+  <div class="spacer"></div>
+  <span class="pill" id="pill-integridade"><span class="dot" id="dot-integridade"></span><span id="txt-integridade">carregando…</span></span>
+  <span class="pill">Fase 1.8 · Single-Player</span>
+</header>
+
+<main>
+  <nav class="tabs" role="tablist">
+    <button data-tab="painel" class="active">Integridade do Nó</button>
+    <button data-tab="explorador">Explorador de Shards</button>
+    <button data-tab="ledger">Ledger &amp; Simulador LNG</button>
+    <button data-tab="download">Download &amp; Instalação</button>
+  </nav>
+
+  <!-- PAINEL -->
+  <section class="tab active" id="tab-painel">
+    <h2>Painel de integridade do nó em tempo real</h2>
+    <div class="grid" id="status-cards">
+      <div class="card"><div class="label">Pacotes .lng selados</div><div class="value" id="st-pacotes">—</div></div>
+      <div class="card"><div class="label">Assinaturas válidas</div><div class="value c-ok" id="st-validas">—</div></div>
+      <div class="card"><div class="label">Assinaturas inválidas</div><div class="value c-bad" id="st-invalidas">—</div></div>
+      <div class="card"><div class="label">Shards ativos</div><div class="value" id="st-shards">—</div></div>
+    </div>
+
+    <h3>Trava de Gênese (Fase 1.8)</h3>
+    <div class="card">
+      <div class="label" id="genese-arquivo">calcular_pioneiros.py · SHA-256</div>
+      <div class="value small" id="st-genese">—</div>
+    </div>
+
+    <h3>Verificação criptográfica</h3>
+    <div class="card">
+      <div id="st-resumo" class="muted">Consultando <code>/api/status</code>…</div>
+    </div>
+    <div id="status-err" class="err"></div>
+  </section>
+
+  <!-- EXPLORADOR -->
+  <section class="tab" id="tab-explorador">
+    <h2>Explorador do Brain Público</h2>
+    <div class="row">
+      <select id="filtro-shard"><option value="">Todos os shards</option></select>
+      <input type="search" id="filtro-q" placeholder="Buscar por termo, tag, id…">
+      <button class="primary" id="btn-buscar">Buscar</button>
+    </div>
+    <div class="muted" id="expl-resumo">—</div>
+    <div class="pacotes" id="lista-pacotes"></div>
+    <div class="err" id="expl-err"></div>
+  </section>
+
+  <!-- LEDGER -->
+  <section class="tab" id="tab-ledger">
+    <h2>Auditoria do Ledger &amp; Simulador de Alocação Gênese LNG (ERC-20)</h2>
+    <div class="grid">
+      <div class="card"><div class="label">Saldo de créditos</div><div class="value" id="lg-saldo">—</div></div>
+      <div class="card"><div class="label">Publicações</div><div class="value" id="lg-pubs">—</div></div>
+      <div class="card"><div class="label">Consultas servidas</div><div class="value" id="lg-consultas">—</div></div>
+      <div class="card"><div class="label">Integridade da cadeia</div><div class="value" id="lg-integridade">—</div></div>
+    </div>
+    <h3>Projeção de Alocação Gênese — token LNG (ERC-20)</h3>
+    <div class="card">
+      <div class="muted" id="lg-token-info"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Shard / Operador</th><th>Publicações</th><th>Créditos base</th><th>Score médio</th><th>Peso Gênese LNG</th></tr></thead>
+          <tbody id="lg-tbody"></tbody>
+        </table>
+      </div>
+      <div class="muted" id="lg-total" style="margin-top:10px"></div>
+    </div>
+    <div class="err" id="lg-err"></div>
+  </section>
+
+  <!-- DOWNLOAD -->
+  <section class="tab" id="tab-download">
+    <h2>Distribuição Single-Player</h2>
+    <a class="dl" href="/download/singleplayer" download="longinus-singleplayer-v2.6.zip">⬇ Baixar longinus-singleplayer-v2.6.zip</a>
+    <p class="muted">Pacote limpo do motor Longinus (sem dados privados, sem chaves locais, sem ledger).</p>
+    <h3>Guia de instalação em 3 passos</h3>
+    <ol class="steps">
+      <li><strong>Descompacte e inicialize o nó:</strong> descompacte o zip, entre na pasta e rode <code>python init_node.py</code> (opcionalmente com <code>--nomes "Nome1,Nome2"</code>). Ele cria a estrutura, gera sua chave HMAC exclusiva e imprime a configuração MCP (stdio).</li>
+      <li><strong>Configure credenciais (opcional):</strong> copie <code>.env.example</code> para <code>.env</code> e preencha suas chaves de API (<code>GEMINI_API_KEY</code> / <code>DEEPSEEK_API_KEY</code>). Sem chaves, o nó roda em modo determinístico offline.</li>
+      <li><strong>Teste e conecte seu cliente MCP:</strong> rode <code>python longinus_cli.py processar "Meu conhecimento" --dominio notas --offline</code> e depois <code>python longinus_cli.py status</code>. Cole a configuração MCP impressa no seu cliente para consultar o catálogo.</li>
+    </ol>
+  </section>
+
+  <footer>Longinus Portal Tester — leitura estritamente restrita a brain_publico/ e config/ledger_merito.json. Nenhum dado privado é exposto.</footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (sel) { return document.querySelector(sel); };
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function api(path) {
+    return fetch(path, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) { throw new Error("HTTP " + r.status + " em " + path); }
+      return r.json();
+    });
+  }
+
+  // Tabs
+  var tabs = document.querySelectorAll("nav.tabs button");
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].addEventListener("click", function () {
+      document.querySelectorAll("nav.tabs button").forEach(function (b) { b.classList.remove("active"); });
+      document.querySelectorAll("section.tab").forEach(function (s) { s.classList.remove("active"); });
+      this.classList.add("active");
+      var sec = document.getElementById("tab-" + this.getAttribute("data-tab"));
+      if (sec) { sec.classList.add("active"); }
+      if (this.getAttribute("data-tab") === "explorador" && !window.__explCarregado) { loadPacotes(); window.__explCarregado = true; }
+      if (this.getAttribute("data-tab") === "ledger" && !window.__ledgerCarregado) { loadLedger(); window.__ledgerCarregado = true; }
+    });
+  }
+
+  // ---------- STATUS ----------
+  function loadStatus() {
+    api("/api/status").then(function (d) {
+      $("#st-pacotes").textContent = d.pacotes_selados;
+      $("#st-validas").textContent = d.assinaturas_validas;
+      $("#st-invalidas").textContent = d.assinaturas_invalidas;
+      $("#st-shards").textContent = d.total_shards;
+      $("#st-genese").textContent = (d.trava_genese && d.trava_genese.hash_sha256) || "—";
+      if (d.trava_genese && d.trava_genese.arquivo) { $("#genese-arquivo").textContent = d.trava_genese.arquivo + " · " + d.trava_genese.algoritmo; }
+      var dot = $("#dot-integridade");
+      var txt = $("#txt-integridade");
+      if (d.assinaturas_ativas) {
+        dot.className = "dot ok";
+        txt.textContent = "assinaturas ativas · " + d.assinaturas_validas + "/" + d.pacotes_selados;
+      } else {
+        dot.className = "dot bad";
+        txt.textContent = "integridade comprometida · " + d.assinaturas_invalidas + " inválida(s)";
+      }
+      $("#st-resumo").innerHTML = "Verificação criptográfica estrita (<code>verificar_assinatura_no()</code>) executada ao vivo: " +
+        "<strong>" + esc(d.assinaturas_validas) + "</strong> de <strong>" + esc(d.pacotes_selados) +
+        "</strong> pacotes .lng com HMAC-SHA256 válido. Modo: " + esc(d.modo) + ".";
+      // populate shard select
+      var sel = $("#filtro-shard");
+      var atual = sel.value;
+      sel.innerHTML = '<option value="">Todos os shards</option>';
+      (d.shards || []).forEach(function (s) {
+        var o = document.createElement("option");
+        o.value = s; o.textContent = s;
+        sel.appendChild(o);
+      });
+      sel.value = atual;
+    }).catch(function (e) {
+      $("#status-err").textContent = "Falha ao consultar /api/status: " + e.message;
+    });
+  }
+
+  // ---------- PACOTES ----------
+  function loadPacotes() {
+    var shard = $("#filtro-shard").value;
+    var q = $("#filtro-q").value.trim();
+    var url = "/api/pacotes?shard=" + encodeURIComponent(shard) + "&q=" + encodeURIComponent(q);
+    $("#expl-err").textContent = "";
+    api(url).then(function (d) {
+      var lista = $("#lista-pacotes");
+      lista.innerHTML = "";
+      $("#expl-resumo").textContent = d.total + " pacote(s) encontrado(s)" + (shard ? " no shard " + shard : "") + (q ? ' para "' + q + '"' : "");
+      if (!d.total) {
+        lista.innerHTML = '<div class="muted">Nenhum pacote encontrado.</div>';
+        return;
+      }
+      d.pacotes.forEach(function (p) {
+        var div = document.createElement("div");
+        div.className = "pacote";
+        var badge = p.assinatura_ok ?
+          '<span class="badge ok" title="' + esc(p.assinatura_detalhe) + '">✔ assinatura válida</span>' :
+          '<span class="badge bad" title="' + esc(p.assinatura_detalhe) + '">✘ assinatura inválida</span>';
+        var tags = (p.tags_afinidade || []).map(function (t) { return '<span class="tag">' + esc(t) + '</span>'; }).join(" ");
+        div.innerHTML =
+          '<div class="pacote-head">' +
+            '<span class="pacote-id">' + esc(p.id) + '</span>' +
+            '<span class="tag">' + esc(p.shard) + '</span>' +
+            badge +
+          '</div>' +
+          '<div style="margin-top:8px">' + tags + '</div>' +
+          '<p class="resumo">' + esc(p.resumo) + '</p>' +
+          '<div class="mono" style="margin-top:6px">hash_sha256: ' + esc(p.hash_sha256) + '</div>' +
+          '<details><summary>Ver conteúdo destilado</summary>' +
+            '<pre class="md">' + esc(p.markdown) + '</pre>' +
+          '</details>';
+        lista.appendChild(div);
+      });
+    }).catch(function (e) {
+      $("#expl-err").textContent = "Falha ao consultar /api/pacotes: " + e.message;
+    });
+  }
+  $("#btn-buscar").addEventListener("click", loadPacotes);
+  $("#filtro-q").addEventListener("keydown", function (ev) { if (ev.key === "Enter") { loadPacotes(); } });
+  $("#filtro-shard").addEventListener("change", loadPacotes);
+
+  // ---------- LEDGER ----------
+  function loadLedger() {
+    $("#lg-err").textContent = "";
+    api("/api/ledger").then(function (d) {
+      var l = d.ledger || {};
+      $("#lg-saldo").textContent = l.saldo_creditos != null ? Number(l.saldo_creditos).toFixed(2) : "—";
+      $("#lg-pubs").textContent = l.total_publicacoes != null ? l.total_publicacoes : "—";
+      $("#lg-consultas").textContent = l.total_consultas != null ? l.total_consultas : "—";
+      $("#lg-integridade").textContent = l.ledger_integro ? "ÍNTEGRO" : "FALHA";
+      $("#lg-integridade").className = "value " + (l.ledger_integro ? "c-ok" : "c-bad");
+
+      var tk = d.token_lng || {};
+      $("#lg-token-info").innerHTML =
+        "<strong>Token " + esc(tk.nome) + " (" + esc(tk.padrao) + ")</strong> — " +
+        esc(tk.rede) + " · Lastro: " + esc(tk.lastro) + " · " +
+        esc(tk.conversao) + " · <em>" + esc(tk.status) + "</em>";
+
+      var proj = d.projecao_alocacao_genese_lng || {};
+      var tbody = $("#lg-tbody");
+      tbody.innerHTML = "";
+      var totalPeso = 0;
+      (proj.pioneiros || []).forEach(function (p) {
+        totalPeso += Number(p.peso_alocacao_genesis_lng || 0);
+        var tr = document.createElement("tr");
+        tr.innerHTML =
+          "<td>" + esc(p.operador_ou_shard) + "</td>" +
+          "<td>" + esc(p.publicacoes) + "</td>" +
+          "<td>" + esc(p.creditos_base) + "</td>" +
+          "<td>" + esc(p.score_medio) + "</td>" +
+          "<td><strong>" + esc(p.peso_alocacao_genesis_lng) + "</strong></td>";
+        tbody.appendChild(tr);
+      });
+      $("#lg-total").innerHTML =
+        "Operadores/shard analisados: <strong>" + esc(proj.total_operadores) + "</strong> · " +
+        "Saldo global do ledger: <strong>" + esc(proj.saldo_global_ledger) + "</strong> · " +
+        "Soma dos pesos gênese LNG: <strong>" + totalPeso.toFixed(2) + "</strong><br>" +
+        "Trava de gênese SHA-256: <span class=\"mono\">" + esc(proj.trava_genese_sha256 || "") + "</span>";
+    }).catch(function (e) {
+      $("#lg-err").textContent = "Falha ao consultar /api/ledger: " + e.message;
+    });
+  }
+
+  loadStatus();
+  setInterval(loadStatus, 30000);
+})();
+</script>
+</body>
+</html>

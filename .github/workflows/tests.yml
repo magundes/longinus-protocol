@@ -1,0 +1,44 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Seed local config from clean bundle config
+        shell: bash
+        run: python -c "import pathlib, shutil; src = pathlib.Path('dist/longinus-singleplayer/config/node_config.json'); dst = pathlib.Path('config/node_config.json'); dst.parent.mkdir(parents=True, exist_ok=True); dst.exists() or shutil.copyfile(src, dst)"
+
+      - name: Run root test suite
+        shell: bash
+        run: python -m unittest discover -s tests
+
+      - name: Run bundle test suite
+        shell: bash
+        working-directory: dist/longinus-singleplayer
+        run: python -m unittest discover -s tests
