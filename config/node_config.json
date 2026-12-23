@@ -1,11 +1,11 @@
 {
   "versao_protocolo": "0.1.0-fase1",
   "no": {
-    "nome": "no-local",
+    "nome": "no-estacionario-local",
     "modo": "bancada"
   },
-  "env_fallback": "",
-  "nomes_proprios": [],
+  "env_fallback": "C:/Users/mathe/AppData/Local/hermes/.env",
+  "nomes_proprios": ["mathe", "matheus", "fagundes", "magundes"],
   "motores": [
     {
       "nome": "gemini",

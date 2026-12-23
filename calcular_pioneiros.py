@@ -1,4 +1,4 @@
-"""Algoritmo Determinístico de Apuração de Pioneiros — Protocolo Longinus Fase 1.8.
+"""Deterministic Pioneer Tally Algorithm — Longinus Protocol Phase 1.8.
 
 Calcula a alocação gênese e peso de mérito dos operadores pioneiros a partir
 do Livro-Razão de Mérito (ledger_merito.json), sem dependências externas
@@ -66,9 +66,9 @@ def calcular_alocacao_pioneiros(base_dir: Path | str | None = None) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Apuração Determinística de Pioneiros — Protocolo Longinus")
-    parser.add_argument("--base-dir", default=str(ROOT), help="Diretório raiz do nó")
-    parser.add_argument("--json", action="store_true", help="Saída estritamente em JSON")
+    parser = argparse.ArgumentParser(description="Deterministic Pioneer Tally — Longinus Protocol")
+    parser.add_argument("--base-dir", default=str(ROOT), help="Node root directory")
+    parser.add_argument("--json", action="store_true", help="Output strictly as JSON")
     args = parser.parse_args()
 
     res = calcular_alocacao_pioneiros(args.base_dir)
@@ -80,13 +80,13 @@ def main() -> int:
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
-        print("=== APURAÇÃO DETERMINÍSTICA DE PIONEIROS (FASE 1.8) ===")
+        print("=== DETERMINISTIC PIONEER TALLY (PHASE 1.8) ===")
         print(f"Script SHA-256: {script_sha}")
-        print(f"Total de shards/operadores: {res['total_operadores']}")
-        print(f"Saldo global de mérito: {res['saldo_global_ledger']}")
-        print("\nAlocação por Operador / Shard:")
+        print(f"Total shards/operators: {res['total_operadores']}")
+        print(f"Global merit balance: {res['saldo_global_ledger']}")
+        print("\nAllocation by Operator / Shard:")
         for p in res["pioneiros"]:
-            print(f" - [{p['operador_ou_shard']}] Pubs: {p['publicacoes']} | Créditos: {p['creditos_base']} | Peso Gênese LNG: {p['peso_alocacao_genesis_lng']}")
+            print(f" - [{p['operador_ou_shard']}] Pubs: {p['publicacoes']} | Credits: {p['creditos_base']} | Genesis LNG Weight: {p['peso_alocacao_genesis_lng']}")
     return 0
 
 

@@ -43,7 +43,7 @@ class TestTresAgentesCLI(unittest.TestCase):
 
         out_aud = subprocess.run(
             [sys.executable, str(ROOT / "longinus_cli.py"), "auditar", "--limiar", "0.80",
-             "--base-dir", str(base)],
+             "--offline", "--base-dir", str(base)],
             capture_output=True, text=True, encoding="utf-8"
         )
         self.assertEqual(out_aud.returncode, 0, out_aud.stderr)
@@ -55,7 +55,7 @@ class TestTresAgentesCLI(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8"
         )
         self.assertEqual(out_stat.returncode, 0, out_stat.stderr)
-        self.assertIn("Protocolo Longinus", out_stat.stdout)
+        self.assertIn("Longinus Protocol", out_stat.stdout)
 
         tmp.cleanup()
 

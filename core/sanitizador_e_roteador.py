@@ -1,20 +1,20 @@
-"""Protocolo Longinus — Fase 1 (bancada local).
+"""Longinus Protocol — Phase 1 (local bench).
 
-Sanitizador de entrada + roteador stateless de LLMs externas + empacotador .lng.
+Input sanitizer + stateless router for external LLMs + .lng packager.
 
-Regras da fase:
-  * Toda inteligência e memória é local; Gemini/DeepSeek são calculadoras brutas
-    chamadas sem histórico, sem persona e sem estado (stateless).
-  * Nada entra em brain_publico/ diretamente: o pacote nasce em quarentena/ com
-    score_balanca=null e assinatura_no="PENDENTE_AUDITORIA".
-  * Sanitização roda na ENTRADA e novamente na SAÍDA do motor; se sobrar
-    qualquer dado sensível depois da sanitização, o envio/gravação é bloqueado.
+Phase rules:
+  * All intelligence and memory is local; Gemini/DeepSeek are raw calculators
+    called without history, persona, or state (stateless).
+  * Nothing enters brain_publico/ directly: the package is born in quarentena/ with
+    score_balanca=null and assinatura_no="PENDENTE_AUDITORIA".
+  * Sanitization runs on INPUT and again on engine OUTPUT; if any sensitive data
+    remains after sanitization, sending/writing is blocked.
 
 CLI:
   python core/sanitizador_e_roteador.py --prompt "..." --dominio banco_de_dados \
       --tags sql,indice --offline
   python core/sanitizador_e_roteador.py --prompt "..." --dominio banco_de_dados \
-      --tags sql,indice            # chamada real (Gemini -> fallback DeepSeek)
+      --tags sql,indice            # live call (Gemini -> DeepSeek fallback)
 """
 from __future__ import annotations
 
@@ -35,8 +35,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = ROOT / "core" / "schema_lng.json"
 CONFIG_PATH = ROOT / "config" / "node_config.json"
 
+import validadores_pii as vp
+
 # ---------------------------------------------------------------------------
-# Sanitização
+# Sanitization
 # ---------------------------------------------------------------------------
 
 NOMES_PADRAO = []
@@ -53,9 +55,9 @@ def carregar_config(base_dir: Path | None = None) -> dict:
 
 
 class BloqueioPrivacidadeError(RuntimeError):
-    """Bloqueio de privacidade com o tipo do padrão que disparou (sem expor o valor)."""
+    """Privacy block carrying the pattern type that triggered it (without exposing the value)."""
 
-    def __init__(self, mensagem: str, tipo: str = "DESCONHECIDO"):
+    def __init__(self, mensagem: str, tipo: str = "UNKNOWN"):
         super().__init__(mensagem)
         self.tipo = tipo
 
@@ -79,20 +81,60 @@ def _cpf_valido(valor: str) -> bool:
     return dv2 == int(d[10])
 
 
-def _cnpj_valido(valor: str) -> bool:
+def _cpf_parcial_valido(valor: str) -> bool:
     d = _so_digitos(valor)
-    if len(d) != 14 or len(set(d)) == 1:
+    if not (9 <= len(d) <= 11) or len(set(d)) == 1:
+        return False
+    if len(d) == 11:
+        return _cpf_valido(d)
+    return True
+
+
+def _cnpj_valido(valor: str) -> bool:
+    bruto = re.sub(r"[^0-9A-Za-z]", "", valor).upper()
+    if len(bruto) != 14 or len(set(bruto)) == 1:
+        return False
+    conv = []
+    for ch in bruto[:12]:
+        if "0" <= ch <= "9":
+            conv.append(ord(ch) - ord("0"))
+        elif "A" <= ch <= "Z":
+            conv.append(ord(ch) - ord("A") + 17)
+        else:
+            return False
+    dv_esperado = bruto[12:]
+    if not dv_esperado.isdigit():
         return False
     pesos1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
-    soma = sum(int(d[i]) * pesos1[i] for i in range(12))
+    soma = sum(conv[i] * pesos1[i] for i in range(12))
     dv1 = 0 if (soma % 11) < 2 else 11 - (soma % 11)
-    if dv1 != int(d[12]):
+    if dv1 != int(dv_esperado[0]):
         return False
     pesos2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
-    soma = sum(int(d[i]) * pesos2[i] for i in range(13))
+    conv2 = conv + [dv1]
+    soma = sum(conv2[i] * pesos2[i] for i in range(13))
     dv2 = 0 if (soma % 11) < 2 else 11 - (soma % 11)
-    return dv2 == int(d[13])
+    return dv2 == int(dv_esperado[1])
 
+
+
+def _iban_valido(valor: str) -> bool:
+    d = re.sub(r"\s", "", valor).upper()
+    if len(d) < 15 or len(d) > 34:
+        return False
+    rearranged = d[4:] + d[:4]
+    numeric = ""
+    for ch in rearranged:
+        if "A" <= ch <= "Z":
+            numeric += str(ord(ch) - ord("A") + 10)
+        elif "0" <= ch <= "9":
+            numeric += ch
+        else:
+            return False
+    try:
+        return int(numeric) % 97 == 1
+    except Exception:
+        return False
 
 def _luhn_valido(valor: str) -> bool:
     d = _so_digitos(valor)
@@ -113,35 +155,39 @@ def _luhn_valido(valor: str) -> bool:
 
 # (categoria, regex, validador matemático). Aplicados antes dos padrões genéricos.
 PADROES_VALIDADOS: list[tuple[str, re.Pattern, object]] = [
-    ("CPF", re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b"), _cpf_valido),
-    ("CNPJ", re.compile(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b"), _cnpj_valido),
+    ("CPF", re.compile(r"\b\d{3}[\s.]*\d{3}[\s.]*\d{3}[\s-]*\d{2}\b"), _cpf_valido),
+    ("CPF", re.compile(r"\b\d{9}-\d{2}\b"), _cpf_parcial_valido),
+    ("CNPJ", re.compile(r"\b\d{2}[\s.]*\d{3}[\s.]*\d{3}[\s/]*\d{4}[\s-]*\d{2}\b"), _cnpj_valido),
+    ("CNPJ", re.compile(r"\b[0-9A-Z]{2}[\s.]*[0-9A-Z]{3}[\s.]*[0-9A-Z]{3}[\s/]*[0-9A-Z]{4}[\s-]*\d{2}\b"), _cnpj_valido),
     ("CNPJ", re.compile(r"\b\d{14}\b"), _cnpj_valido),
-    ("CARTAO", re.compile(r"\b(?:\d[ -]?){13,19}\b"), _luhn_valido),
+    ("CARTAO", re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), _luhn_valido),
 ]
 
 # (categoria, regex). A ordem importa: padrões específicos antes dos genéricos.
 PADROES_SENSIVEIS: list[tuple[str, re.Pattern]] = [
-    ("CREDENCIAL", re.compile(r"(?i)\b(?:api[_-]?key|senha|password|passwd|secret|token)\s*[:=]\s*[\"']?[^\s\"']+[\"']?")),
-    ("CREDENCIAL", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")),
-    ("CREDENCIAL", re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}")),
-    ("CREDENCIAL", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}")),
-    ("CREDENCIAL", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("CREDENCIAL", re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}")),
-    ("CREDENCIAL", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}")),
+    ("CREDENCIAL", re.compile(r"(?i)\b(?:api[_-]?key|db[_-]?password|senha|password|passwd|secret|token)\s*[:=]\s*[\"']?[^\s\"']+[\"']?")),
+    ("CREDENCIAL", re.compile(r"-----[\s]*BEGIN[\s]+[A-Z\s]*PRIVATE[\s]+KEY[\s]*-----[\s\S]*?-----[\s]*END[\s]+[A-Z\s]*PRIVATE[\s]+KEY[\s]*-----")),
+    ("CREDENCIAL", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}\b")),
+    ("CREDENCIAL", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}\b")),
+    ("CREDENCIAL", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
+    ("CREDENCIAL", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("CREDENCIAL", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("CREDENCIAL", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("CREDENCIAL", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,48}\b")),
     ("CREDENCIAL", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}")),
+    ("CREDENCIAL", re.compile(r"(?i)\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis)://[^\s\"']+")),
     ("EMAIL", re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")),
     ("CNJ", re.compile(r"\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b")),
-    ("SSN", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
-    ("TELEFONE", re.compile(r"(?:\+?55\s?)?\(?\b\d{2}\)?\s?9?\d{4}[-\s]?\d{4}\b")),
-    ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")),
-    ("PIX_UUID", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")),
-    ("IP_PRIVADO", re.compile(r"\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b")),
-    ("IPV6", re.compile(r"\b(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})\b")),
-    ("CAMINHO_LOCAL", re.compile(r"\b[A-Za-z]:[\\/][^\s\"\'<>|,;)]+")),
-    ("CAMINHO_LOCAL", re.compile(r"\\\\[A-Za-z0-9_.\-]+\\[^\s\"\'<>|,;)]+")),
-    ("CAMINHO_LOCAL", re.compile(r"(?<![\w/])/(?:c/)?(?:Users|home|root)/[^\s\"\'<>|,;)]+")),
-    ("CAMINHO_LOCAL", re.compile(r"(?<![\w/])/Users/[^/\s]+")),
-    ("CAMINHO_LOCAL", re.compile(r"(?<![\w/])/home/[^/\s]+")),
+    ("IPV4", re.compile(r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b")),
+    ("IPV6", re.compile(r"(?<![0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){1,7}:|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?:(?::[0-9A-Fa-f]{1,4}){1,6})|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:)|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4})(?![0-9A-Fa-f:])")),
+    ("CAMINHO_LOCAL", re.compile(r"\b[A-Za-z]:[\\/](?:[^\s\x22\x27<>|,;)]+[\\/])*[^\s\x22\x27<>|,;)]+(?:\s+[^\s\x22\x27<>|,;)]+[\\/][^\s\x22\x27<>|,;)]*)*")),
+    ("CAMINHO_LOCAL", re.compile(r"\\\\[A-Za-z0-9_.\-]+\\[^\s\x22\x27<>|,;)]+(?:\s+[^\s\x22\x27<>|,;)]+\\[^\s\x22\x27<>|,;)]*)*")),
+    ("CAMINHO_LOCAL", re.compile(r"(?<![\w/])/(?:c/)?(?:Users|home|root)/(?:[^\s\x22\x27<>|,;)]+/)*[^\s\x22\x27<>|,;)]+(?:\s+[^\s\x22\x27<>|,;)]+/[^\s\x22\x27<>|,;)]*)*")),
+    ("CAMINHO_LOCAL", re.compile(r"(?<![\w/])/Users/[^\s\x22\x27<>|,;)]+(?:\s+[^\s\x22\x27<>|,;)]+/[^\s\x22\x27<>|,;)]*)*")),
+    ("CAMINHO_LOCAL", re.compile(r"(?<![\w/])/home/[^\s\x22\x27<>|,;)]+(?:\s+[^\s\x22\x27<>|,;)]+/[^\s\x22\x27<>|,;)]*)*")),
+    ("CAMINHO_LOCAL", re.compile(r"/mnt/[a-z]/(?:Users|home|root)/(?:[^\s\x22\x27<>|,;)]+/)*[^\s\x22\x27<>|,;)]+(?:\s+[^\s\x22\x27<>|,;)]+/[^\s\x22\x27<>|,;)]*)*")),
+    ("CAMINHO_LOCAL", re.compile(r"file:///[^\s\x22\x27<>|,;)]+(?:\s+[^\s\x22\x27<>|,;)]+/[^\s\x22\x27<>|,;)]*)*")),
+    ("NOME_PROPRIO", re.compile(r"\b(?:[A-Z][A-Za-z0-9_\-]*[\s.]+)+[A-Z][A-Za-z0-9_\-]*\.")),
 ]
 
 
@@ -160,24 +206,40 @@ def _padrao_nomes(nomes_proprios: list[str] | None = None) -> re.Pattern:
     return re.compile(r"\b(?:" + "|".join(re.escape(n) for n in lista) + r")\b", re.IGNORECASE)
 
 
+_PIX_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_PIX_CONTEXTO_RE = re.compile(r"(?i)\b(?:pix|chave|evp|br\.gov\.bcb)\b")
+
+
+def _uuid_com_contexto_pix(texto: str) -> list[re.Match]:
+    achados = []
+    for m in _PIX_UUID_RE.finditer(texto):
+        janela = texto[max(0, m.start() - 80): min(len(texto), m.end() + 80)]
+        if _PIX_CONTEXTO_RE.search(janela):
+            achados.append(m)
+    return achados
+
+
 def detectar_tipos(texto: str, nomes_proprios: list[str] | None = None) -> list[str]:
-    """Retorna as categorias sensíveis presentes no texto (sem expor valores)."""
+    """Returns the sensitive categories present in the text (without exposing values)."""
     tipos: list[str] = []
+    tipos.extend(vp.detectar_tipos_globais(texto))
     for categoria, padrao in PADROES_SENSIVEIS:
         if padrao.search(texto):
             tipos.append(categoria)
     for categoria, padrao, validador in PADROES_VALIDADOS:
         if any(validador(m.group(0)) for m in padrao.finditer(texto)):
             tipos.append(categoria)
+    if _uuid_com_contexto_pix(texto):
+        tipos.append("PIX_UUID")
     if _padrao_nomes(nomes_proprios).search(texto):
         tipos.append("NOME_PROPRIO")
     return sorted(set(tipos))
 
 
 def sanitizar(texto: str, nomes_proprios: list[str] | None = None) -> tuple[str, dict]:
-    """Remove rastros pessoais, caminhos locais e credenciais.
+    """Removes personal traces, local paths, and credentials.
 
-    Retorna (texto_limpo, relatorio) com contagem de redações por categoria.
+    Returns (texto_limpo, relatorio) with redaction counts by category.
     """
     limpo = texto
     categorias: dict[str, int] = {}
@@ -194,6 +256,11 @@ def sanitizar(texto: str, nomes_proprios: list[str] | None = None) -> tuple[str,
 
         return padrao.sub(_repl, texto_atual), total
 
+    # Global validators run before the NOME_PROPRIO heuristic and legacy patterns.
+    limpo, cats_globais = vp.redigir_globais(limpo)
+    for cat, n in cats_globais.items():
+        categorias[cat] = categorias.get(cat, 0) + n
+
     for categoria, padrao, validador in PADROES_VALIDADOS:
         limpo, n = _aplicar_validador(limpo, categoria, padrao, validador)
         if n:
@@ -202,6 +269,12 @@ def sanitizar(texto: str, nomes_proprios: list[str] | None = None) -> tuple[str,
         limpo, n = padrao.subn(f"[REDIGIDO:{categoria}]", limpo)
         if n:
             categorias[categoria] = categorias.get(categoria, 0) + n
+    # PIX UUID só é redigido com âncora contextual (evita falso positivo em UUID genérico)
+    uuids_pix = _uuid_com_contexto_pix(limpo)
+    if uuids_pix:
+        for m in reversed(uuids_pix):
+            limpo = limpo[:m.start()] + "[REDIGIDO:PIX_UUID]" + limpo[m.end():]
+        categorias["PIX_UUID"] = categorias.get("PIX_UUID", 0) + len(uuids_pix)
     padrao_nomes = _padrao_nomes(nomes_proprios)
     limpo, n = padrao_nomes.subn("[REDIGIDO:NOME_PROPRIO]", limpo)
     if n:
@@ -215,12 +288,12 @@ def sanitizar(texto: str, nomes_proprios: list[str] | None = None) -> tuple[str,
 
 
 def contem_dados_sensiveis(texto: str, nomes_proprios: list[str] | None = None) -> bool:
-    """True se ainda houver qualquer padrão sensível no texto."""
+    """True if any sensitive pattern still exists in the text."""
     return bool(detectar_tipos(texto, nomes_proprios))
 
 
 # ---------------------------------------------------------------------------
-# Validação de schema (subconjunto JSON Schema 2020-12, sem dependências)
+# Schema validation (JSON Schema 2020-12 subset, no dependencies)
 # ---------------------------------------------------------------------------
 
 def _tipo_ok(valor, tipo: str) -> bool:
@@ -247,7 +320,7 @@ def _validar_valor(valor, schema: dict, caminho: str, erros: list[str]) -> None:
         if isinstance(tipos, str):
             tipos = [tipos]
         if not any(_tipo_ok(valor, t) for t in tipos):
-            erros.append(f"{caminho}: esperado tipo {tipos}, obtido {type(valor).__name__}")
+            erros.append(f"{caminho}: expected type {tipos}, got {type(valor).__name__}")
             return
 
     if isinstance(valor, dict):
@@ -255,12 +328,12 @@ def _validar_valor(valor, schema: dict, caminho: str, erros: list[str]) -> None:
         req = schema.get("required", [])
         for r in req:
             if r not in valor:
-                erros.append(f"{caminho}: campo obrigatório '{r}' ausente")
+                erros.append(f"{caminho}: required field '{r}' missing")
         for k, v in valor.items():
             if k in props:
                 _validar_valor(v, props[k], f"{caminho}.{k}", erros)
             elif schema.get("additionalProperties") is False:
-                erros.append(f"{caminho}: propriedade não permitida '{k}'")
+                erros.append(f"{caminho}: property not allowed '{k}'")
     elif isinstance(valor, list):
         items_schema = schema.get("items")
         if items_schema:
@@ -268,27 +341,27 @@ def _validar_valor(valor, schema: dict, caminho: str, erros: list[str]) -> None:
                 _validar_valor(item, items_schema, f"{caminho}[{i}]", erros)
         min_items = schema.get("minItems")
         if min_items is not None and len(valor) < min_items:
-            erros.append(f"{caminho}: quantidade de itens ({len(valor)}) menor que minItems ({min_items})")
+            erros.append(f"{caminho}: item count ({len(valor)}) less than minItems ({min_items})")
         if schema.get("uniqueItems") is True and len(valor) != len(set(str(x) for x in valor)):
-            erros.append(f"{caminho}: itens duplicados não permitidos (uniqueItems)")
+            erros.append(f"{caminho}: duplicate items not allowed (uniqueItems)")
     elif isinstance(valor, (int, float)) and not isinstance(valor, bool):
         min_v = schema.get("minimum")
         if min_v is not None and valor < min_v:
-            erros.append(f"{caminho}: valor {valor} menor que minimum ({min_v})")
+            erros.append(f"{caminho}: value {valor} less than minimum ({min_v})")
         max_v = schema.get("maximum")
         if max_v is not None and valor > max_v:
-            erros.append(f"{caminho}: valor {valor} maior que maximum ({max_v})")
+            erros.append(f"{caminho}: value {valor} greater than maximum ({max_v})")
     elif isinstance(valor, str):
         pat = schema.get("pattern")
         if pat and not re.search(pat, valor):
-            erros.append(f"{caminho}: string '{valor}' não casa com o padrão {pat}")
+            erros.append(f"{caminho}: string '{valor}' does not match pattern {pat}")
         enum_val = schema.get("enum")
         if enum_val and valor not in enum_val:
-            erros.append(f"{caminho}: valor '{valor}' fora do enum {enum_val}")
+            erros.append(f"{caminho}: value '{valor}' outside enum {enum_val}")
 
 
 # ---------------------------------------------------------------------------
-# Empacotamento .lng
+# .lng packaging
 # ---------------------------------------------------------------------------
 
 def montar_pacote_lng(
@@ -298,17 +371,18 @@ def montar_pacote_lng(
     motor: dict,
     sanitizacao: dict,
     versao_protocolo: str = "0.1.0-fase1",
+    caminho_relativo: str | None = None,
 ) -> dict:
     criado_em = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    base_id_str = f"{conteudo_destilado.get('markdown','')}|{dominio_semantico}|{criado_em}|{motor.get('tentativas',1)}"
+    base_id_str = f"{conteudo_destilado.get('markdown','')}|{dominio_semantico}|{criado_em}|{motor.get('tentativas',1)}|{caminho_relativo or ''}"
     pacote_id = "lng-" + hashlib.sha256(base_id_str.encode("utf-8")).hexdigest()[:16]
 
     provas = {
         "schema_valido": True,
         "hash_valido": True,
         "sintaxe_valida": True,
-        "motor": motor.get("motor", "desconhecido"),
-        "modelo": motor.get("modelo", "desconhecido"),
+        "motor": motor.get("motor", "unknown"),
+        "modelo": motor.get("modelo", "unknown"),
         "tokens": int(motor.get("tokens", 0)),
         "latencia_ms": float(motor.get("latencia_ms", 0.0)),
         "tentativas": int(motor.get("tentativas", 1)),
@@ -353,18 +427,18 @@ def validar_pacote(pacote: dict, schema: dict | None = None) -> list[str]:
     erros: list[str] = []
     _validar_valor(pacote, schema, "$", erros)
     if isinstance(pacote.get("hash_sha256"), str) and not verificar_integridade(pacote):
-        erros.append("$.hash_sha256: não corresponde ao conteúdo (adulteração detectada)")
+        erros.append("$.hash_sha256: does not match content (tampering detected)")
     return erros
 
 
 def verificar_sintaxe(markdown: str) -> tuple[bool, list[str]]:
-    """Valida blocos ```python com ast.parse. Sem execução de código."""
+    """Validates ```python blocks with ast.parse. No code execution."""
     problemas: list[str] = []
     for i, bloco in enumerate(re.findall(r"```python\s*\n(.*?)```", markdown, flags=re.DOTALL)):
         try:
             ast.parse(bloco)
         except SyntaxError as exc:
-            problemas.append(f"bloco python #{i}: {exc.msg} (linha {exc.lineno})")
+            problemas.append(f"python block #{i}: {exc.msg} (line {exc.lineno})")
     return (not problemas), problemas
 
 
@@ -377,7 +451,7 @@ def _dominio(valor: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Roteador Stateless (Gemini -> DeepSeek)
+# Stateless Router (Gemini -> DeepSeek)
 # ---------------------------------------------------------------------------
 
 def _extrair_texto(resposta_http: dict) -> tuple[str, int]:
@@ -396,7 +470,7 @@ def _extrair_texto(resposta_http: dict) -> tuple[str, int]:
         return texto, tokens
     elif "texto" in resposta_http:
         return resposta_http["texto"], resposta_http.get("tokens", 0)
-    raise ValueError(f"resposta de motor desconhecida: {list(resposta_http.keys())}")
+    raise ValueError(f"unknown engine response: {list(resposta_http.keys())}")
 
 
 def montar_requisicao(motor: dict, prompt: str, env: dict) -> dict:
@@ -423,7 +497,7 @@ def montar_requisicao(motor: dict, prompt: str, env: dict) -> dict:
             "messages": [{"role": "user", "content": prompt}],
         }
     else:
-        raise ValueError(f"tipo de motor desconhecido: {tipo}")
+        raise ValueError(f"unknown engine type: {tipo}")
     return {"url": url, "headers": headers, "json": body}
 
 
@@ -443,7 +517,7 @@ def _http_post_real(url: str, headers: dict, data: dict, timeout_s: float) -> di
 
 
 class RoteadorStateless:
-    """Único gateway de egresso: sanitiza, bloqueia residual/offline e só então chama motores."""
+    """Single egress gateway: sanitizes, blocks residual/offline, then calls engines."""
 
     def __init__(self, motores: list[dict], http_post=None, env: dict | None = None,
                  nomes_proprios: list[str] | None = None):
@@ -455,14 +529,14 @@ class RoteadorStateless:
     def executar(self, fragmento: str, offline: bool = False) -> dict:
         if offline:
             raise BloqueioPrivacidadeError(
-                "gateway de egresso: offline=True — chamada externa bloqueada", tipo="OFFLINE"
+                "egress gateway: offline=True — external call blocked", tipo="OFFLINE"
             )
         limpo, relatorio = sanitizar(fragmento, self.nomes_proprios)
         tipos = detectar_tipos(limpo, self.nomes_proprios)
         if not relatorio["limpo"] or tipos:
             raise BloqueioPrivacidadeError(
-                "gateway de egresso: dado sensível residual — chamada externa bloqueada",
-                tipo=(tipos[0] if tipos else "DESCONHECIDO"),
+                "egress gateway: residual sensitive data — external call blocked",
+                tipo=(tipos[0] if tipos else "UNKNOWN"),
             )
         fragmento = limpo
         tentativas: list[dict] = []
@@ -473,13 +547,13 @@ class RoteadorStateless:
                 req = montar_requisicao(motor, fragmento, self.env)
                 bruto = self.http_post(req["url"], req["headers"], req["json"], motor.get("timeout_s", 60))
                 texto, tokens = _extrair_texto(bruto)
-                # Gateway bidirecional: a resposta também é sanitizada e checada.
+                # Bidirectional gateway: the response is also sanitized and checked.
                 texto_resp, rel_resp = sanitizar(texto, self.nomes_proprios)
                 tipos_resp = detectar_tipos(texto_resp, self.nomes_proprios)
                 if not rel_resp["limpo"] or tipos_resp:
                     raise BloqueioPrivacidadeError(
-                        "gateway de egresso: resposta do motor com dado sensível residual — bloqueada",
-                        tipo=(tipos_resp[0] if tipos_resp else "DESCONHECIDO"),
+                        "egress gateway: engine response with residual sensitive data — blocked",
+                        tipo=(tipos_resp[0] if tipos_resp else "UNKNOWN"),
                     )
                 texto = texto_resp
                 tentativas.append({"motor": motor["nome"], "ok": True})
@@ -493,7 +567,7 @@ class RoteadorStateless:
                 }
             except BloqueioPrivacidadeError:
                 raise
-            except Exception as exc:  # noqa: BLE001 — fallback cego é intencional
+            except Exception as exc:  # noqa: BLE001 — blind fallback is intentional
                 erro_limpo, _ = sanitizar(str(exc), self.nomes_proprios)
                 tentativas.append({
                     "motor": motor.get("nome", "?"),
@@ -501,7 +575,7 @@ class RoteadorStateless:
                     "erro": erro_limpo[:240],
                     "latencia_ms": round((time.perf_counter() - t0) * 1000, 2),
                 })
-        raise RuntimeError(f"todos os motores falharam: {json.dumps(tentativas, ensure_ascii=False)}")
+        raise RuntimeError(f"all engines failed: {json.dumps(tentativas, ensure_ascii=False)}")
 
 
 def invocar_motor_externo(
@@ -512,7 +586,7 @@ def invocar_motor_externo(
     offline: bool = False,
     http_post=None,
 ) -> dict:
-    """Porta única de saída externa: sempre sanitiza e falha fechado (offline/residual)."""
+    """Single external egress port: always sanitizes and fails closed (offline/residual)."""
     roteador = RoteadorStateless(
         motores, http_post=http_post, env=env, nomes_proprios=nomes_proprios
     )
@@ -520,12 +594,12 @@ def invocar_motor_externo(
 
 
 # ---------------------------------------------------------------------------
-# Configuração / ambiente
+# Configuration / environment
 # ---------------------------------------------------------------------------
 
 
 def carregar_env(config: dict | None = None) -> dict:
-    """os.environ + fallback de arquivo .env local (chaves nunca vão para o pacote)."""
+    """os.environ + local .env file fallback (keys never go into the package)."""
     env = dict(os.environ)
     arquivo = (config or {}).get("env_fallback")
     if arquivo and Path(arquivo).exists():
@@ -543,14 +617,14 @@ def carregar_env(config: dict | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 def _motor_offline(fragmento: str, relatorio: dict) -> dict:
-    """Motor determinístico de bancada: não chama API, só estrutura o fragmento."""
+    """Deterministic bench engine: does not call an API, only structures the fragment."""
     primeira = fragmento.strip().splitlines()[0] if fragmento.strip() else fragmento.strip()
-    resumo = (primeira[:160] + "…") if len(primeira) > 160 else primeira or "fragmento vazio"
+    resumo = (primeira[:160] + "…") if len(primeira) > 160 else primeira or "empty fragment"
     markdown = (
-        "## Síntese técnica (bancada offline)\n\n"
+        "## Technical Synthesis (offline bench)\n\n"
         f"{fragmento.strip()}\n\n"
-        "> Pacote gerado em modo offline de bancada, sem chamada a motor externo.\n"
-        "> Aguarda auditoria da Balança e destilação antes de qualquer publicação.\n"
+        "> Package generated in offline bench mode, without calling an external engine.\n"
+        "> Awaiting Balance audit and distillation before any publication.\n"
     )
     return {
         "resumo": resumo,
@@ -575,8 +649,9 @@ def processar_prompt_bruto(
     base_dir: Path | str | None = None,
     offline: bool = False,
     roteador: RoteadorStateless | None = None,
+    caminho_relativo: str | None = None,
 ) -> dict:
-    """Fluxo completo: sanitização -> motor stateless -> quarentena (.lng + .md)."""
+    """Full flow: sanitization -> stateless engine -> quarantine (.lng + .md)."""
     base = Path(base_dir) if base_dir else ROOT
     _garantir_arvore(base)
     config = carregar_config(None) if not (base / "config" / "node_config.json").exists() else carregar_config(base)
@@ -586,11 +661,11 @@ def processar_prompt_bruto(
     tipos_residuais = detectar_tipos(fragmento, nomes)
     if not relatorio["limpo"] or tipos_residuais:
         raise BloqueioPrivacidadeError(
-            "sanitização incompleta: envio bloqueado (dado sensível residual)",
-            tipo=(tipos_residuais[0] if tipos_residuais else "DESCONHECIDO"),
+            "incomplete sanitization: send blocked (residual sensitive data)",
+            tipo=(tipos_residuais[0] if tipos_residuais else "UNKNOWN"),
         )
     if not fragmento.strip():
-        raise ValueError("prompt vazio após sanitização")
+        raise ValueError("empty prompt after sanitization")
 
     if offline:
         motor_saida = _motor_offline(fragmento, relatorio)
@@ -599,17 +674,17 @@ def processar_prompt_bruto(
             roteador = RoteadorStateless(config["motores"], env=carregar_env(config), nomes_proprios=nomes)
         motor_saida = roteador.executar(fragmento)
 
-    # Re-sanitiza a saída do motor antes de empacotar.
+    # Re-sanitizes engine output before packaging.
     texto_motor, _ = sanitizar(motor_saida["texto"], nomes)
     tipos_saida = detectar_tipos(texto_motor, nomes)
     if tipos_saida:
         raise BloqueioPrivacidadeError(
-            "saída do motor contém dado sensível residual: gravação bloqueada",
+            "engine output contains residual sensitive data: write blocked",
             tipo=tipos_saida[0],
         )
 
     resumo, _ = sanitizar(motor_saida.get("resumo") or texto_motor.strip().splitlines()[0][:160], nomes)
-    conteudo = {"resumo": resumo or "síntese", "markdown": texto_motor}
+    conteudo = {"resumo": resumo or "synthesis", "markdown": texto_motor}
     meta_motor = dict(motor_saida)
     if isinstance(meta_motor.get("tentativas"), list):
         meta_motor["tentativas"] = len(meta_motor["tentativas"])
@@ -620,20 +695,21 @@ def processar_prompt_bruto(
         motor=meta_motor,
         sanitizacao={"redacoes": relatorio["redacoes"], "categorias": relatorio["categorias"]},
         versao_protocolo=config.get("versao_protocolo", "0.1.0-fase1"),
+        caminho_relativo=caminho_relativo,
     )
     erros = validar_pacote(pacote)
     if erros:
-        raise RuntimeError(f"pacote .lng inválido: {erros}")
+        raise RuntimeError(f"invalid .lng package: {erros}")
 
     destino = base / "quarentena" / f"{pacote['id']}.lng"
     destino.write_text(json.dumps(pacote, ensure_ascii=False, indent=2), encoding="utf-8")
     (base / "quarentena" / f"{pacote['id']}.md").write_text(
-        f"# {pacote['id']} — quarentena\n\n"
-        f"- domínio: `{pacote['dominio_semantico']}`\n"
+        f"# {pacote['id']} — quarantine\n\n"
+        f"- domain: `{pacote['dominio_semantico']}`\n"
         f"- tags: {', '.join(pacote['tags_afinidade'])}\n"
-        f"- motor: {pacote['provas_deterministicas']['motor']} / {pacote['provas_deterministicas']['modelo']}\n"
+        f"- engine: {pacote['provas_deterministicas']['motor']} / {pacote['provas_deterministicas']['modelo']}\n"
         f"- hash: `{pacote['hash_sha256']}`\n"
-        f"- estado: **{pacote['estado']}** (score_balanca pendente)\n\n"
+        f"- state: **{pacote['estado']}** (score_balanca pending)\n\n"
         f"{pacote['conteudo_destilado']['markdown']}\n",
         encoding="utf-8",
     )
@@ -646,13 +722,13 @@ def processar_prompt_bruto(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Longinus Fase 1 — sanitizador + roteador stateless")
-    parser.add_argument("--prompt", help="prompt bruto")
-    parser.add_argument("--arquivo", help="arquivo txt com o prompt bruto")
-    parser.add_argument("--dominio", default="geral", help="dominio_semantico do pacote")
-    parser.add_argument("--tags", default="geral", help="tags separadas por vírgula")
-    parser.add_argument("--offline", action="store_true", help="usa motor determinístico offline")
-    parser.add_argument("--base-dir", default=str(ROOT), help="diretório raiz do nó")
+    parser = argparse.ArgumentParser(description="Longinus Phase 1 — sanitizer + stateless router")
+    parser.add_argument("--prompt", help="raw prompt")
+    parser.add_argument("--arquivo", help="txt file containing the raw prompt")
+    parser.add_argument("--dominio", default="geral", help="package dominio_semantico")
+    parser.add_argument("--tags", default="geral", help="comma-separated tags")
+    parser.add_argument("--offline", action="store_true", help="use deterministic offline engine")
+    parser.add_argument("--base-dir", default=str(ROOT), help="node root directory")
     args = parser.parse_args(argv)
 
     if args.prompt:
@@ -660,7 +736,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.arquivo:
         prompt = Path(args.arquivo).read_text(encoding="utf-8")
     else:
-        print("Erro: informe --prompt ou --arquivo", file=sys.stderr)
+        print("Error: specify --prompt or --file", file=sys.stderr)
         return 1
 
     tags = [t.strip() for t in args.tags.split(",") if t.strip()]
@@ -675,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     except Exception as e:
-        print(f"Erro: {e}", file=sys.stderr)
+        print(f"Error: {e}", file=sys.stderr)
         return 1
 
 

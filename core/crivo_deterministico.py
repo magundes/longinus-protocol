@@ -1,7 +1,7 @@
-"""Crivo Determinístico e Assinatura — Protocolo Longinus Fase 1.5.
+"""Deterministic Screening and Signature — Longinus Protocol Phase 1.5.
 
-Valida schema, testa sintaxe de blocos de código deterministicamente,
-gera/carrega chave privada local e assina o pacote (.lng).
+Validates schema, tests code block syntax deterministically,
+generates/loads a local private key, and signs the package (.lng).
 """
 from __future__ import annotations
 
@@ -43,32 +43,32 @@ def verificar_assinatura_no(pacote: dict, base_dir: Path | str | None = None) ->
 
 
 def aplicar_crivo(pacote: dict, base_dir: Path | str | None = None) -> dict:
-    """Valida schema, sintaxe determinística, recalcula hash e assina o pacote."""
+    """Validates schema and deterministic syntax, recalculates hash, and signs the package."""
     base = Path(base_dir) if base_dir else ROOT
 
-    # Garante estado válido no schema ("auditado") antes de calcular hash
+    # Ensures a valid schema state ("auditado") before computing the hash
     pacote["estado"] = "auditado"
     pacote["hash_sha256"] = sr.calcular_hash(pacote)
 
-    # 1. Validação de schema
+    # 1. Schema validation
     erros_schema = sr.validar_pacote(pacote)
     if erros_schema:
-        raise ValueError(f"Pacote reprovado no schema: {erros_schema}")
+        raise ValueError(f"Package failed schema validation: {erros_schema}")
 
-    # 2. Verificação determinística de sintaxe (código em markdown)
+    # 2. Deterministic syntax verification (code in markdown)
     markdown = pacote["conteudo_destilado"]["markdown"]
     sintaxe_ok, problemas_sintaxe = sr.verificar_sintaxe(markdown)
     pacote["provas_deterministicas"]["sintaxe_valida"] = sintaxe_ok
     pacote["provas_deterministicas"]["problemas_sintaxe"] = problemas_sintaxe
 
     if not sintaxe_ok:
-        raise ValueError(f"Pacote reprovado em verificação determinística de sintaxe: {problemas_sintaxe}")
+        raise ValueError(f"Package failed deterministic syntax verification: {problemas_sintaxe}")
 
-    # 3. Atualiza hash canônico definitivo
+    # 3. Updates definitive canonical hash
     pacote["hash_sha256"] = sr.calcular_hash(pacote)
     pacote["provas_deterministicas"]["hash_valido"] = sr.verificar_integridade(pacote)
 
-    # 4. Assinatura do nó (último passo)
+    # 4. Node signature (final step)
     chave = _obter_ou_criar_chave_privada(base)
     pacote["assinatura_no"] = assinar_pacote(pacote, chave)
 

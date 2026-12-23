@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Longinus Portal Tester — servidor HTTP local estritamente read-only.
+"""Longinus Portal Tester — strictly read-only local HTTP server.
 
 Expõe em JSON apenas:
   * GET /api/status                 — integridade do nó (assinaturas verificadas ao vivo)
@@ -184,7 +184,7 @@ def api_ledger() -> dict:
 
 
 def _dividir_url(caminho: str) -> tuple[str, dict]:
-    """Separa path e query string sem importar urllib (o gateway de rede é único)."""
+    """Splits path and query string without importing urllib (the network gateway is unique)."""
     partes = caminho.split("?", 1)
     path = partes[0] or "/"
     params: dict[str, list[str]] = {}
@@ -270,14 +270,14 @@ class PortalHandler(BaseHTTPRequestHandler):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Portal Tester do Protocolo Longinus (HTTP read-only)")
-    parser.add_argument("--port", type=int, default=8765, help="porta HTTP local (padrão 8765)")
-    parser.add_argument("--host", default="127.0.0.1", help="endereço de bind (padrão 127.0.0.1)")
+    parser = argparse.ArgumentParser(description="Longinus Protocol Portal Tester (HTTP read-only)")
+    parser.add_argument("--port", type=int, default=8765, help="local HTTP port (default 8765)")
+    parser.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     args = parser.parse_args(argv)
 
     server = ThreadingHTTPServer((args.host, args.port), PortalHandler)
-    print(f"[PORTAL] Longinus Portal Tester em http://{args.host}:{args.port}")
-    print("[PORTAL] Modo estritamente read-only: brain_publico/ + config/ledger_merito.json")
+    print(f"[PORTAL] Longinus Portal Tester at http://{args.host}:{args.port}")
+    print("[PORTAL] Strictly read-only mode: brain_publico/ + config/ledger_merito.json")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
