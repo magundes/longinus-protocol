@@ -306,8 +306,15 @@ def _nota_elegivel_por_tags(texto: str, montagem: dict) -> bool:
 
 
 def _slug(valor: str) -> str:
-    s = re.sub(r"[^a-z0-9_.-]+", "_", str(valor).strip().lower()).strip("_")
-    return s or "geral"
+    return re.sub(r"[^a-z0-9_.-]+", "_", valor.strip().lower()).strip("_") or "geral"
+
+
+def _sanitizar_rel_posix(rel_posix: str, nomes: list[str]) -> str:
+    """Sanitizes every path component so PII never reaches logs, tags or state keys."""
+    partes = [p for p in str(rel_posix).split("/") if p]
+    limpas = [sr.sanitizar(parte, nomes)[0] for parte in partes]
+    return "/".join(limpas) or "nota"
+
 
 
 def selecionar_round_robin(notas_por_pasta: dict[str, list], limite: int) -> list:
@@ -401,6 +408,7 @@ def sincronizar_vault(
     base = Path(base_dir)
     montagem = carregar_montagem(base)
     config = sr.carregar_config(base)
+    nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
     modo = montagem.get("modo", "")
     if modo not in ("carregar-vault", "carregar"):
         if verbose:
@@ -418,10 +426,11 @@ def sincronizar_vault(
     config_mudou = config_hash_salvo != config_hash_atual
 
     todas = sorted(vault_path.rglob("*.md"))
-    todas_rel = {n.relative_to(vault_path).as_posix() for n in todas}
+    todas_rel = {_sanitizar_rel_posix(n.relative_to(vault_path).as_posix(), nomes) for n in todas}
     pacotes_removidos = 0
     if notas_estado:
-        # Prune deleted vault notes: remove the previously published package
+        # Migrate legacy raw keys to sanitized keys and prune deleted vault notes.
+        notas_estado = {_sanitizar_rel_posix(k, nomes): v for k, v in notas_estado.items()}
         for rel_apagado in list(notas_estado.keys()):
             if rel_apagado not in todas_rel:
                 entrada_old = notas_estado.get(rel_apagado) or {}
@@ -460,7 +469,8 @@ def sincronizar_vault(
     bloqueios: list[str] = []
 
     for nota in notas_selecionadas:
-        rel_posix = nota.relative_to(vault_path).as_posix()
+        rel_posix_bruto = nota.relative_to(vault_path).as_posix()
+        rel_posix = _sanitizar_rel_posix(rel_posix_bruto, nomes)
         bruto = nota.read_bytes()
         sha = hashlib.sha256(bruto).hexdigest()
 
@@ -513,10 +523,10 @@ def sincronizar_vault(
         clean_parent, _ = sr.sanitizar(parent_name, nomes) if parent_name else ("", {})
         clean_stem, _ = sr.sanitizar(stem_name, nomes) if stem_name else ("", {})
 
-        dominio = _slug(clean_parent or "vault_ingestao")
-        tags_nota = [_slug(clean_stem)]
+        dominio = sr.sanitizar(_slug(clean_parent or "vault_ingestao"), nomes)[0]
+        tags_nota = [sr.sanitizar(_slug(clean_stem), nomes)[0]]
         if clean_parent:
-            tags_nota.append(_slug(clean_parent))
+            tags_nota.append(sr.sanitizar(_slug(clean_parent), nomes)[0])
         tags_nota = sorted({t for t in tags_nota if len(t) >= 2}) or ["vault"]
 
         if verbose:

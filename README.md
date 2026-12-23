@@ -1,6 +1,6 @@
-# Longinus Protocol — Singleplayer Release v2.6.3
+# Longinus Protocol — v2.8
 
-Autonomous local node of the Longinus Protocol (Adam, Lilith, Eva + Merit Ledger + Read-Only MCP over `brain_publico/`).
+Autonomous local node of the Longinus Protocol (**Adam**, **Lilith**, **Eve** + **The Roots / The Tree / The Fruit** + **Merit Ledger** + read-only MCP over `brain_publico/`).
 
 ## Quickstart (3 Steps)
 
@@ -28,11 +28,41 @@ There is a single initialization entry point depending on how you are running th
 
 - **Running from the release bundle / `dist/longinus-singleplayer/`**: use `python init_node.py` (creates folders, HMAC key, merit ledger, updates `node_config.json` and prints the MCP config). This is the only `init` step needed before using `longinus_cli.py`.
 - **Running from the source repository root**: use `python longinus_cli.py init --modo novo-vault` (or `--modo carregar-vault --vault-path "<dir>"`) to configure the vault mount.
-- **Do not run both as two separate required steps.** `init_node.py` is the standalone bootstrap for the release folder; `longinus_cli.py init` is the vault-mount setup for the repository/CLI workflow. In the release bundle, the vault mount can be created with `longinus_cli.py init --modo carregar-vault --vault-path ...` or `longinus_cli.py sincronizar-vault --vault-path ...` after `init_node.py`.
+- **Do not run both as two separate required steps.** `init_node.py` is the standalone bootstrap for the release folder; `longinus_cli.py init` is the vault-mount setup for the repository/CLI workflow.
+
+## Architecture Layers & Sovereignty Boundaries
+
+### Internal Pipeline (`Adam` → `Lilith` → `Eve`)
+
+- **`Adam`** (`core/ingestor_vault.py`): ingestion and input sanitization of notes from the mounted vault.
+- **`Lilith`** (`core/balanca_auditoria.py`): fail-closed audit/scale that blocks residual PII or secrets before approving content.
+- **`Eve`** (`core/promotor_brain.py`): promotion and cryptographic sealing to `brain_publico/` enforcing state, `score_balanca >= 0.7`, and sanitization gates.
+
+### Sovereignty Boundaries (`The Roots` → `The Tree` → `The Fruit`)
+
+- **`The Roots`**: private local vault and raw operator notes; never leaves the machine.
+- **`The Tree`**: living node memory and ADRs versioned in Git under `docs/the-three/`.
+- **`The Fruit`**: signed `.lngf` packages (`Ed25519`, ADR-007 schema `1.0-fruit`) with fail-closed *anti-poisoning* checks and mandatory quarantine via `fruit keygen / export / verify / import`.
+
+### Merit Ledger
+
+The **Merit Ledger** is the local HMAC-protected record of validated node operations and contributions (publications, consultations, and integrity events).
+
+## v2.8 CLI Additions
+
+- `--dry-run`: inspects notes in memory without writing packages, quarantine files, or updating `ingest_state.json`.
+- `--tokenize-session`: opt-in ephemeral in-memory reversible entity tokenization (`VaultSessionTokenizer`) with guaranteed cleanup (`tokenizer.clear()`).
+- `reidratar --strict`: rehydrates LLM response tokens back to original entities in ephemeral RAM, failing on unknown/hallucinated tokens under `--strict` with zero plaintext leakage.
+- `fruit keygen / export / verify / import`: creates Ed25519 keys (restrictive ACL via `icacls` on Windows), signs `.lngf` Fruits, verifies schema/signature/anti-poisoning, and imports them into quarantine without overwrite.
+
+## Requirements
+
+- Python 3.10+ with zero external dependencies for the core node.
+- `cryptography` is an **optional** dependency required only for `Ed25519` / The Fruit operations; its absence raises an explicit error with no silent HMAC fallback.
 
 ## Language Standard
 
-- CLI messages, logs, and error messages are English-only (standard since v2.6.3).
+- Test suite: **111/111 tests passing**. CLI messages, logs, and error messages are English-only.
 
 ## Security Notice
 

@@ -42,6 +42,11 @@ import validadores_pii as vp
 # ---------------------------------------------------------------------------
 
 NOMES_PADRAO = []
+_CARACTERES_INVISIVEIS_RE = re.compile(r"[\u200b-\u200f\u2060\ufeff\x00]")
+
+
+def _remover_caracteres_invisiveis(texto: str) -> str:
+    return _CARACTERES_INVISIVEIS_RE.sub("", texto)
 
 
 def carregar_config(base_dir: Path | None = None) -> dict:
@@ -155,12 +160,12 @@ def _luhn_valido(valor: str) -> bool:
 
 # (categoria, regex, validador matemático). Aplicados antes dos padrões genéricos.
 PADROES_VALIDADOS: list[tuple[str, re.Pattern, object]] = [
-    ("CPF", re.compile(r"\b\d{3}[\s.]*\d{3}[\s.]*\d{3}[\s-]*\d{2}\b"), _cpf_valido),
-    ("CPF", re.compile(r"\b\d{9}-\d{2}\b"), _cpf_parcial_valido),
-    ("CNPJ", re.compile(r"\b\d{2}[\s.]*\d{3}[\s.]*\d{3}[\s/]*\d{4}[\s-]*\d{2}\b"), _cnpj_valido),
-    ("CNPJ", re.compile(r"\b[0-9A-Z]{2}[\s.]*[0-9A-Z]{3}[\s.]*[0-9A-Z]{3}[\s/]*[0-9A-Z]{4}[\s-]*\d{2}\b"), _cnpj_valido),
-    ("CNPJ", re.compile(r"\b\d{14}\b"), _cnpj_valido),
-    ("CARTAO", re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), _luhn_valido),
+    ("CPF", re.compile(r"(?<!\d)\d{3}[\s.]*\d{3}[\s.]*\d{3}[\s-]*\d{2}(?!\d)"), _cpf_valido),
+    ("CPF", re.compile(r"(?<!\d)\d{9}-\d{2}(?!\d)"), _cpf_parcial_valido),
+    ("CNPJ", re.compile(r"(?<!\d)\d{2}[\s.]*\d{3}[\s.]*\d{3}[\s/]*\d{4}[\s-]*\d{2}(?!\d)"), _cnpj_valido),
+    ("CNPJ", re.compile(r"(?<!\d)[0-9A-Z]{2}[\s.]*[0-9A-Z]{3}[\s.]*[0-9A-Z]{3}[\s/]*[0-9A-Z]{4}[\s-]*\d{2}(?!\d)"), _cnpj_valido),
+    ("CNPJ", re.compile(r"(?<!\d)\d{14}(?!\d)"), _cnpj_valido),
+    ("CARTAO", re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)"), _luhn_valido),
 ]
 
 # (categoria, regex). A ordem importa: padrões específicos antes dos genéricos.
@@ -221,6 +226,7 @@ def _uuid_com_contexto_pix(texto: str) -> list[re.Match]:
 
 def detectar_tipos(texto: str, nomes_proprios: list[str] | None = None) -> list[str]:
     """Returns the sensitive categories present in the text (without exposing values)."""
+    texto = _remover_caracteres_invisiveis(texto)
     tipos: list[str] = []
     tipos.extend(vp.detectar_tipos_globais(texto))
     for categoria, padrao in PADROES_SENSIVEIS:
@@ -241,7 +247,7 @@ def sanitizar(texto: str, nomes_proprios: list[str] | None = None) -> tuple[str,
 
     Returns (texto_limpo, relatorio) with redaction counts by category.
     """
-    limpo = texto
+    limpo = _remover_caracteres_invisiveis(texto)
     categorias: dict[str, int] = {}
 
     def _aplicar_validador(texto_atual: str, categoria: str, padrao: re.Pattern, validador) -> tuple[str, int]:

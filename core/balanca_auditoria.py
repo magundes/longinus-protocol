@@ -36,6 +36,19 @@ def auditar_pacote(
     # any external auditor (defense in depth over the package content).
     nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
     conteudo_bruto = pacote["conteudo_destilado"]["markdown"]
+    # Fail-closed pre-check: content already containing PII/secrets must be
+    # rejected before sanitization can quietly redact it and approve the package.
+    tipos_pre = sr.detectar_tipos(conteudo_bruto, nomes)
+    categorias_bloqueio = {
+        "CPF", "CNPJ", "EMAIL", "SSN", "IBAN", "CARTAO", "PIX_UUID",
+        "PROCESSO_CNJ", "CREDENCIAL", "CAMINHO_LOCAL", "NOME_PROPRIO", "TELEFONE",
+    }
+    pre_bloqueio = [t for t in tipos_pre if t in categorias_bloqueio]
+    if pre_bloqueio:
+        raise sr.BloqueioPrivacidadeError(
+            "Lilith: pre-existing sensitive data — external audit blocked",
+            tipo=pre_bloqueio[0],
+        )
     conteudo, rel_san = sr.sanitizar(conteudo_bruto, nomes)
     tipos_res = sr.detectar_tipos(conteudo, nomes)
     if not rel_san["limpo"] or tipos_res:

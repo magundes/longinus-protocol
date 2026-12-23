@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,6 +28,9 @@ import crivo_deterministico as crivo
 import promotor_brain as promotor
 import ingestor_vault
 import ledger_recompensas as ledger
+import validadores_pii as vp
+from tokenizador_reversivel import VaultSessionTokenizer
+import the_fruit as tf
 
 
 def _base_dir(args) -> Path:
@@ -84,6 +89,11 @@ _DRY_RUN_API_KEY_RES = [
     re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,48}\b"),
 ]
+_PERSON_ORG_RE = re.compile(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,}){1,2}\b")
+_ORG_SUFFIXES = {
+    "Corp", "Corporation", "Inc", "Ltd", "LLC", "LLP", "Company", "Co",
+    "Group", "Foundation", "Institute", "University", "Bank",
+}
 
 
 def _ler_nota_texto(path: Path) -> str:
@@ -118,12 +128,72 @@ def _dry_run_bloqueios_contagem(texto: str, pre_tipos: list[str]) -> dict[str, i
     return bloqueios
 
 
+def _coletar_entidades_para_tokenizar(texto: str, nomes: list[str]) -> list[tuple[str, str]]:
+    """Collects validated sensitive spans as (category, value) for session tokenization.
+
+    Critical secret categories are never collected here; they remain fail-closed blocks.
+    """
+    spans: list[tuple[int, int, str]] = []
+
+    for start, end, cat in vp._coletar_matches(texto):
+        if cat in _SECRET_BLOCK_CATEGORIES:
+            continue
+        spans.append((start, end, cat))
+
+    for categoria, padrao, validador in sr.PADROES_VALIDADOS:
+        for m in padrao.finditer(texto):
+            if validador(m.group(0)):
+                spans.append((m.start(), m.end(), categoria))
+
+    for categoria, padrao in sr.PADROES_SENSIVEIS:
+        if categoria in _SECRET_BLOCK_CATEGORIES:
+            continue
+        if categoria == "NOME_PROPRIO":
+            continue
+        for m in padrao.finditer(texto):
+            spans.append((m.start(), m.end(), categoria))
+
+    for m in sr._padrao_nomes(nomes).finditer(texto):
+        spans.append((m.start(), m.end(), "PERSON"))
+
+    # Conservative multi-word Proper Name / Organization heuristic for session maps.
+    offset = 0
+    in_code = False
+    for line in texto.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            offset += len(line)
+            continue
+        if not in_code and not stripped.startswith("#"):
+            for m in _PERSON_ORG_RE.finditer(line):
+                value = m.group(0)
+                last_word = value.split()[-1].rstrip(".,;:")
+                cat = "ORG" if last_word in _ORG_SUFFIXES else "PERSON"
+                spans.append((offset + m.start(), offset + m.end(), cat))
+        offset += len(line)
+
+    for m in sr._uuid_com_contexto_pix(texto):
+        spans.append((m.start(), m.end(), "PIX_UUID"))
+
+    spans.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    selecionados: list[tuple[int, int, str]] = []
+    for item in spans:
+        start, end, _ = item
+        if any(not (end <= ns or start >= ne) for ns, ne, _ in selecionados):
+            continue
+        selecionados.append(item)
+
+    return [(cat, texto[s:e]) for s, e, cat in selecionados]
+
+
 def _dry_run_arquivo(
     nome: str,
     texto: str,
     nomes: list[str],
     config: dict,
     limiar: float = 0.80,
+    tokenizer: VaultSessionTokenizer | None = None,
 ) -> dict:
     """Runs normalization, sanitization and in-memory Balance evaluation without writes."""
     texto_limpo = ingestor_vault.limpar_nota_markdown(texto)
@@ -139,7 +209,12 @@ def _dry_run_arquivo(
             "bloqueios": _dry_run_bloqueios_contagem(texto_limpo, pre_tipos),
         }
 
-    limpo, rel = sr.sanitizar(texto_limpo, nomes)
+    texto_sessao = texto_limpo
+    if tokenizer is not None:
+        entidades = _coletar_entidades_para_tokenizar(texto_limpo, nomes)
+        texto_sessao = tokenizer.tokenize(texto_limpo, entidades)
+
+    limpo, rel = sr.sanitizar(texto_sessao, nomes)
     residuais = sr.detectar_tipos(limpo, nomes)
     if residuais:
         return {
@@ -147,6 +222,7 @@ def _dry_run_arquivo(
             "veredito": "BLOCK",
             "redacoes": rel["categorias"],
             "bloqueios": {cat: 1 for cat in residuais},
+            "tokenizado": limpo,
         }
 
     # Balance evaluation in memory: deterministic offline bench scores 0.90.
@@ -159,6 +235,7 @@ def _dry_run_arquivo(
             "veredito": "BLOCK",
             "redacoes": rel["categorias"],
             "bloqueios": {cat: 1 for cat in tipos_saida},
+            "tokenizado": limpo,
         }
     resumo, _ = sr.sanitizar(
         motor_saida.get("resumo") or texto_motor.strip().splitlines()[0][:160], nomes
@@ -177,10 +254,10 @@ def _dry_run_arquivo(
         caminho_relativo=nome,
     )
     if sr.validar_pacote(pacote):
-        return {"arquivo": nome, "veredito": "QUARANTINE", "redacoes": rel["categorias"], "bloqueios": {"VALIDATION": 1}}
+        return {"arquivo": nome, "veredito": "QUARANTINE", "redacoes": rel["categorias"], "bloqueios": {"VALIDATION": 1}, "tokenizado": limpo}
     consenso = 0.90  # offline-auditor-1 + offline-auditor-2 deterministic approval
     veredito = "PASS" if consenso >= limiar else "QUARANTINE"
-    return {"arquivo": nome, "veredito": veredito, "redacoes": rel["categorias"], "bloqueios": {}}
+    return {"arquivo": nome, "veredito": veredito, "redacoes": rel["categorias"], "bloqueios": {}, "tokenizado": limpo}
 
 
 def _executar_dry_run(args) -> int:
@@ -188,48 +265,65 @@ def _executar_dry_run(args) -> int:
     config = sr.carregar_config(base if (base / "config" / "node_config.json").exists() else None)
     nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
     limiar = 0.80
+    tokenizer = VaultSessionTokenizer() if getattr(args, "tokenize_session", False) else None
 
-    target = getattr(args, "vault_path", None)
-    prompt = getattr(args, "prompt", None)
-    if not target and prompt:
-        target = prompt
+    try:
+        target = getattr(args, "vault_path", None)
+        prompt = getattr(args, "prompt", None)
+        if not target and prompt:
+            target = prompt
 
-    itens: list[tuple[str, str]] = []
-    if target:
-        alvo = Path(target)
-        if alvo.exists():
-            if alvo.is_dir():
-                arquivos = sorted(alvo.rglob("*.md"))
-                for arq in arquivos:
-                    itens.append((arq.relative_to(alvo).as_posix(), _ler_nota_texto(arq)))
-            elif alvo.is_file():
-                itens.append((alvo.name, _ler_nota_texto(alvo)))
-            else:
-                print(f"[DRY-RUN] ERROR: unsupported input path: {target}")
+        itens: list[tuple[str, str]] = []
+        if target:
+            alvo = Path(target)
+            if alvo.exists():
+                if alvo.is_dir():
+                    arquivos = sorted(alvo.rglob("*.md"))
+                    for arq in arquivos:
+                        itens.append((arq.relative_to(alvo).as_posix(), _ler_nota_texto(arq)))
+                elif alvo.is_file():
+                    itens.append((alvo.name, _ler_nota_texto(alvo)))
+                else:
+                    print(f"[DRY-RUN] ERROR: unsupported input path: {target}")
+                    return 2
+            elif getattr(args, "vault_path", None):
+                print(f"[DRY-RUN] ERROR: input path not found: {target}")
                 return 2
-        elif getattr(args, "vault_path", None):
-            print(f"[DRY-RUN] ERROR: input path not found: {target}")
-            return 2
+            else:
+                itens.append(("<prompt>", str(prompt)))
         else:
-            itens.append(("<prompt>", str(prompt)))
-    else:
-        print("[DRY-RUN] ERROR: provide a prompt, a file, or --vault-path.")
-        return 2
+            print("[DRY-RUN] ERROR: provide a prompt, a file, or --vault-path.")
+            return 2
 
-    resultados = [_dry_run_arquivo(nome, texto, nomes, config, limiar) for nome, texto in itens]
-    for res in resultados:
-        print(f"[DRY-RUN] {res['arquivo']} -> {res['veredito']}")
-        for cat in sorted(res["redacoes"]):
-            print(f"  [REDACTED:{cat}]: {res['redacoes'][cat]}")
-        for cat in sorted(res["bloqueios"]):
-            print(f"  [BLOCKED:{cat}]: {res['bloqueios'][cat]}")
+        resultados = [
+            _dry_run_arquivo(nome, texto, nomes, config, limiar, tokenizer)
+            for nome, texto in itens
+        ]
+        for res in resultados:
+            print(f"[DRY-RUN] {res['arquivo']} -> {res['veredito']}")
+            for cat in sorted(res["redacoes"]):
+                print(f"  [REDACTED:{cat}]: {res['redacoes'][cat]}")
+            for cat in sorted(res["bloqueios"]):
+                print(f"  [BLOCKED:{cat}]: {res['bloqueios'][cat]}")
+            if tokenizer is not None:
+                tokens = sorted(set(re.findall(
+                    r"<[A-Za-z][A-Za-z0-9_]*_\d+>", res.get("tokenizado", "")
+                )))
+                if tokens:
+                    print("  [TOKENS] " + ", ".join(tokens))
 
-    total = len(resultados)
-    pass_count = sum(1 for r in resultados if r["veredito"] == "PASS")
-    blocked_count = total - pass_count
-    print(f"[DRY-RUN] {total} files inspected, {pass_count} would pass, {blocked_count} would be blocked")
-    print("[DRY-RUN] No files were written (brain_publico/, quarentena/, config/ingest_state.json untouched).")
-    return 0
+        total = len(resultados)
+        pass_count = sum(1 for r in resultados if r["veredito"] == "PASS")
+        blocked_count = total - pass_count
+        print(f"[DRY-RUN] {total} files inspected, {pass_count} would pass, {blocked_count} would be blocked")
+        print("[DRY-RUN] No files were written (brain_publico/, quarentena/, config/ingest_state.json untouched).")
+        return 0
+    finally:
+        if tokenizer is not None:
+            print("[TOKENIZER] " + json.dumps(
+                tokenizer.export_audit_summary(), ensure_ascii=False, sort_keys=True
+            ))
+            tokenizer.clear()
 
 
 def cmd_processar(args) -> int:
@@ -239,30 +333,51 @@ def cmd_processar(args) -> int:
         print("[ADAM] ERROR: prompt is required (or use --dry-run with --vault-path).")
         return 2
     base = _base_dir(args)
-    print("[ADAM] Starting sovereignty and stateless routing...")
-    print("[ADAM] Applying input sanitization and PII filtering on prompt...")
-    tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+    tokenizer = VaultSessionTokenizer() if getattr(args, "tokenize_session", False) else None
     try:
-        res = sr.processar_prompt_bruto(
-            prompt=args.prompt,
-            dominio_semantico=args.dominio,
-            tags_afinidade=tags,
-            base_dir=base,
-            offline=args.offline,
-        )
-    except RuntimeError as exc:
-        print(f"[ADAM] BLOCKED BY PRIVACY POLICY: {exc}")
-        return 1
-    print("[ADAM] Sanitized fragment dispatched successfully. Package placed in quarantine.")
-    print(json.dumps({
-        "agente": "ADAM",
-        "status": "quarantine_success",
-        "id": res["pacote"]["id"],
-        "caminho": res["caminho"],
-        "redacoes_sanitizacao": res["sanitizacao"]["redacoes"],
-        "hash": res["pacote"]["hash_sha256"],
-    }, ensure_ascii=False, indent=2))
-    return 0
+        prompt_para_processar = args.prompt
+        if tokenizer is not None:
+            config = sr.carregar_config(base if (base / "config" / "node_config.json").exists() else None)
+            nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
+            pre_tipos = sr.detectar_tipos(args.prompt, nomes)
+            if any(t in _SECRET_BLOCK_CATEGORIES for t in pre_tipos):
+                bloqueios = _dry_run_bloqueios_contagem(args.prompt, pre_tipos)
+                resumo = ", ".join(f"{k}={v}" for k, v in sorted(bloqueios.items()))
+                print(f"[ADAM] BLOCKED BY PRIVACY POLICY: critical secrets remain fail-closed ({resumo})")
+                return 1
+            entidades = _coletar_entidades_para_tokenizar(args.prompt, nomes)
+            prompt_para_processar = tokenizer.tokenize(args.prompt, entidades)
+
+        print("[ADAM] Starting sovereignty and stateless routing...")
+        print("[ADAM] Applying input sanitization and PII filtering on prompt...")
+        tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+        try:
+            res = sr.processar_prompt_bruto(
+                prompt=prompt_para_processar,
+                dominio_semantico=args.dominio,
+                tags_afinidade=tags,
+                base_dir=base,
+                offline=args.offline,
+            )
+        except RuntimeError as exc:
+            print(f"[ADAM] BLOCKED BY PRIVACY POLICY: {exc}")
+            return 1
+        print("[ADAM] Sanitized fragment dispatched successfully. Package placed in quarantine.")
+        print(json.dumps({
+            "agente": "ADAM",
+            "status": "quarantine_success",
+            "id": res["pacote"]["id"],
+            "caminho": res["caminho"],
+            "redacoes_sanitizacao": res["sanitizacao"]["redacoes"],
+            "hash": res["pacote"]["hash_sha256"],
+        }, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        if tokenizer is not None:
+            print("[TOKENIZER] " + json.dumps(
+                tokenizer.export_audit_summary(), ensure_ascii=False, sort_keys=True
+            ))
+            tokenizer.clear()
 
 
 def cmd_auditar(args) -> int:
@@ -379,6 +494,216 @@ def cmd_status(args) -> int:
     return 0
 
 
+def _ler_fonte_nota_reidratar(args) -> tuple[str, str]:
+    if getattr(args, "note_text", None) is not None:
+        return str(args.note_text), "text"
+    fonte = getattr(args, "note_file", None)
+    if fonte is None:
+        fonte = getattr(args, "note", None)
+    if fonte is None or fonte == "-":
+        return sys.stdin.read(), "stdin"
+    path = Path(fonte)
+    if path.is_file():
+        return _ler_nota_texto(path), path.name
+    raw = str(fonte)
+    if getattr(args, "note_file", None) is not None or raw.lower().endswith((".md", ".txt")) or "/" in raw or "\\" in raw:
+        raise ValueError(f"note file not found: {raw}")
+    return raw, "text"
+
+
+def _ler_resposta_reidratar(args) -> str:
+    if getattr(args, "response_text", None) is not None and getattr(args, "response_file", None) is not None:
+        raise ValueError("provide either --response-text or --response-file, not both")
+    if getattr(args, "response_text", None) is not None:
+        return str(args.response_text)
+    resp_file = getattr(args, "response_file", None)
+    if resp_file is None:
+        raise ValueError("response required: use --response-text or --response-file")
+    if resp_file == "-":
+        return sys.stdin.read()
+    path = Path(resp_file)
+    if not path.is_file():
+        raise ValueError(f"response file not found: {resp_file}")
+    return _ler_nota_texto(path)
+
+
+def cmd_reidratar(args) -> int:
+    tokenizer = VaultSessionTokenizer()
+    report: dict = {"restored_count": 0, "unknown_tokens": []}
+    try:
+        try:
+            nota_texto, _ = _ler_fonte_nota_reidratar(args)
+            resposta = _ler_resposta_reidratar(args)
+        except (ValueError, OSError) as exc:
+            print(f"[REIDRATAR] ERROR: {exc}", file=sys.stderr)
+            return 2
+
+        base = _base_dir(args)
+        config = sr.carregar_config(base if (base / "config" / "node_config.json").exists() else None)
+        nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
+
+        nota_limpa = ingestor_vault.limpar_nota_markdown(nota_texto)
+        entidades = _coletar_entidades_para_tokenizar(nota_limpa, nomes)
+        tokenizer.tokenize(nota_limpa, entidades)
+
+        try:
+            restaurado, rep = tokenizer.detokenize(resposta, strict=bool(args.strict))
+        except ValueError as exc:
+            # Compute safe aggregate counts for the report without emitting restored data.
+            try:
+                _, report = tokenizer.detokenize(resposta, strict=False)
+            except Exception:
+                report = {"restored_count": 0, "unknown_tokens": []}
+            print(f"[REIDRATAR] ERROR: {exc}", file=sys.stderr)
+            return 1
+
+        print(restaurado)
+        report = rep
+        return 0
+    finally:
+        print("[REIDRATAR] " + json.dumps({
+            "restored_count": int(report.get("restored_count", 0)),
+            "unknown_tokens": list(report.get("unknown_tokens", [])),
+        }, ensure_ascii=False, sort_keys=True))
+        tokenizer.clear()
+
+
+def cmd_fruit_keygen(args) -> int:
+    try:
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        private_path = out_dir / "fruit_ed25519_private.pem"
+        public_path = out_dir / "fruit_ed25519_public.pem"
+        force = bool(getattr(args, "force", False))
+        if not force and (private_path.exists() or public_path.exists()):
+            raise tf.FruitValidationError(
+                "Key files already exist in output directory; refusing to overwrite without --force."
+            )
+        private_key, public_key = tf.generate_keypair()
+        private_pem = tf.private_key_to_pem(private_key)
+        public_pem = tf.public_key_to_pem(public_key)
+        if force:
+            private_path.write_bytes(private_pem)
+            public_path.write_bytes(public_pem)
+        else:
+            try:
+                with open(private_path, "xb") as fh:
+                    fh.write(private_pem)
+                try:
+                    with open(public_path, "xb") as fh:
+                        fh.write(public_pem)
+                except Exception:
+                    try:
+                        private_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+            except FileExistsError as exc:
+                raise tf.FruitValidationError(
+                    "Key files already exist in output directory; refusing to overwrite without --force."
+                ) from exc
+        if os.name == "nt":
+            user = os.environ.get("USERNAME") or os.environ.get("USER")
+            if not user:
+                try:
+                    user = os.getlogin()
+                except OSError:
+                    user = None
+            if not user:
+                raise tf.FruitValidationError(
+                    "Unable to determine current user for restrictive key ACL."
+                )
+            proc = subprocess.run(
+                [
+                    "icacls",
+                    str(private_path),
+                    "/inheritance:r",
+                    "/grant:r",
+                    f"{user}:(R,W)",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+            )
+            if proc.returncode != 0:
+                raise tf.FruitValidationError(
+                    "Failed to apply restrictive ACL to private key with icacls."
+                )
+        else:
+            try:
+                os.chmod(private_path, 0o600)
+            except OSError as exc:
+                raise tf.FruitValidationError(
+                    "Failed to apply restrictive permissions to private key."
+                ) from exc
+        print("[FRUIT] Ed25519 key pair generated.")
+        print(json.dumps({
+            "private_key": str(private_path),
+            "public_key": str(public_path),
+            "author_pubkey_ed25519": tf.public_key_to_base64(public_key),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"[FRUIT] ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_fruit_export(args) -> int:
+    try:
+        payload = tf.load_strict_json(Path(args.payload).read_text(encoding="utf-8"))
+        private_key = tf.load_private_key(args.key)
+        fruit = tf.export_fruit(payload, args.type, private_key)
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(fruit, ensure_ascii=False, indent=2, allow_nan=False),
+            encoding="utf-8",
+        )
+        print("[FRUIT] Export OK.")
+        print(json.dumps({
+            "fruit_id": fruit["fruit_id"],
+            "fruit_type": fruit["fruit_type"],
+            "out": str(out_path),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"[FRUIT] ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_fruit_verify(args) -> int:
+    try:
+        fruit = tf.load_strict_json(Path(args.input).read_text(encoding="utf-8"))
+        tf.verify_fruit(fruit)
+        print("[FRUIT] VALID.")
+        print(json.dumps({
+            "valid": True,
+            "fruit_id": fruit.get("fruit_id"),
+            "fruit_type": fruit.get("fruit_type"),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"[FRUIT] INVALID: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_fruit_import(args) -> int:
+    try:
+        res = tf.import_fruit(
+            fruit_path=args.input,
+            quarantine_dir=args.quarantine_dir,
+            expected_pubkey_b64=args.expect_pubkey,
+        )
+        print("[FRUIT] IMPORTED TO QUARANTINE.")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"[FRUIT] REJECTED: {exc}", file=sys.stderr)
+        return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Longinus Protocol CLI with Tri-Agent Core and Ledger")
     subparsers = parser.add_subparsers(dest="comando", required=True)
@@ -408,6 +733,7 @@ def main() -> int:
     p_proc.add_argument("--tags", default="geral", help="Comma-separated tags")
     p_proc.add_argument("--offline", action="store_true", help="Use deterministic offline engine")
     p_proc.add_argument("--dry-run", action="store_true", help="Inspect in memory only; never writes packages or ingest state")
+    p_proc.add_argument("--tokenize-session", action="store_true", help="Opt-in in-memory reversible entity tokenization for this session only")
     p_proc.add_argument("--vault-path", default=None, help="Vault directory or file to inspect in --dry-run mode")
     p_proc.add_argument("--base-dir", default=None, help="Node root directory")
     p_proc.set_defaults(func=cmd_processar)
@@ -425,6 +751,41 @@ def main() -> int:
     p_stat = subparsers.add_parser("status", help="Shows status of agents, brains, credits, and quarantine")
     p_stat.add_argument("--base-dir", default=None, help="Node root directory")
     p_stat.set_defaults(func=cmd_status)
+
+    p_reid = subparsers.add_parser("reidratar", help="Rehydrate LLM response tokens with an ephemeral in-memory session")
+    p_reid.add_argument("note", nargs="?", default=None, help="Original note file path, '-' for stdin, or literal note text")
+    p_reid.add_argument("--note-file", "--input-file", dest="note_file", default=None, help="Original note file path ('-' for stdin)")
+    p_reid.add_argument("--note-text", default=None, help="Original note text (in-memory only)")
+    p_reid.add_argument("--response-file", default=None, help="LLM response file path ('-' for stdin)")
+    p_reid.add_argument("--response-text", default=None, help="LLM response text")
+    p_reid.add_argument("--strict", action="store_true", help="Fail on unknown or hallucinated tokens")
+    p_reid.add_argument("--base-dir", default=None, help="Node root directory (read-only config lookup)")
+    p_reid.set_defaults(func=cmd_reidratar)
+
+    p_fruit = subparsers.add_parser("fruit", help="The Fruit (ADR-007): Ed25519 export/verify prototype")
+    fruit_sub = p_fruit.add_subparsers(dest="fruit_cmd", required=True)
+
+    p_fkeygen = fruit_sub.add_parser("keygen", help="Generate an Ed25519 key pair for The Fruit")
+    p_fkeygen.add_argument("--out-dir", required=True, help="Directory for generated key files")
+    p_fkeygen.add_argument("--force", action="store_true", help="Overwrite existing key files")
+    p_fkeygen.set_defaults(func=cmd_fruit_keygen)
+
+    p_fexport = fruit_sub.add_parser("export", help="Export and sign a The Fruit artifact")
+    p_fexport.add_argument("--type", required=True, choices=list(tf.FRUIT_TYPES), help="Fruit payload type")
+    p_fexport.add_argument("--payload", required=True, help="JSON payload file")
+    p_fexport.add_argument("--key", required=True, help="Ed25519 private key file")
+    p_fexport.add_argument("--out", required=True, help="Output .lngf file")
+    p_fexport.set_defaults(func=cmd_fruit_export)
+
+    p_fverify = fruit_sub.add_parser("verify", help="Verify schema, Ed25519 signature and anti-poisoning")
+    p_fverify.add_argument("--input", required=True, help="Input .lngf file")
+    p_fverify.set_defaults(func=cmd_fruit_verify)
+
+    p_fimport = fruit_sub.add_parser("import", help="Safely import a The Fruit artifact into quarantine")
+    p_fimport.add_argument("--input", required=True, help="Input .lngf file")
+    p_fimport.add_argument("--quarantine-dir", default="quarentena/fruit_inbox", help="Quarantine destination directory")
+    p_fimport.add_argument("--expect-pubkey", default=None, help="Required Ed25519 author public key (base64)")
+    p_fimport.set_defaults(func=cmd_fruit_import)
 
     args = parser.parse_args()
     return args.func(args)

@@ -14,10 +14,60 @@ import sanitizador_e_roteador as sr
 import crivo_deterministico as crivo
 import ledger_recompensas as ledger
 
+LIMIAR_MINIMO_PROMOCAO = 0.7
+_CATEGORIAS_BLOQUEIO_PII = {
+    "CPF", "CNPJ", "EMAIL", "SSN", "IBAN", "CARTAO", "PIX_UUID",
+    "PROCESSO_CNJ", "CREDENCIAL", "CAMINHO_LOCAL", "NOME_PROPRIO", "TELEFONE",
+}
+
+
+def _validar_gates_promocao(pacote: dict, base: Path) -> None:
+    """Fail-closed promotion gates before any write to brain_publico/."""
+    if not isinstance(pacote, dict):
+        raise ValueError("Promotion blocked: package must be a dict")
+    if pacote.get("estado") != "auditado":
+        raise ValueError("Promotion blocked: package is not in 'auditado' state")
+
+    score = pacote.get("score_balanca")
+    if not isinstance(score, dict):
+        raise ValueError("Promotion blocked: missing score_balanca")
+    consenso = score.get("consenso")
+    if isinstance(consenso, bool) or not isinstance(consenso, (int, float)):
+        raise ValueError("Promotion blocked: invalid score_balanca consensus")
+    if consenso < LIMIAR_MINIMO_PROMOCAO:
+        raise ValueError(
+            f"Promotion blocked: score_balanca consensus below {LIMIAR_MINIMO_PROMOCAO}"
+        )
+
+    try:
+        config = sr.carregar_config(base)
+        nomes = config.get("nomes_proprios", sr.NOMES_PADRAO)
+    except Exception:
+        nomes = []
+    conteudo = pacote.get("conteudo_destilado", {})
+    textos: list[str] = []
+    if isinstance(conteudo, dict):
+        for key in ("markdown", "resumo"):
+            value = conteudo.get(key)
+            if isinstance(value, str):
+                textos.append(value)
+    for key in ("titulo", "resumo_destilado"):
+        value = pacote.get(key)
+        if isinstance(value, str):
+            textos.append(value)
+    for text in textos:
+        tipos = [t for t in sr.detectar_tipos(text, nomes) if t in _CATEGORIAS_BLOQUEIO_PII]
+        if tipos:
+            raise sr.BloqueioPrivacidadeError(
+                "Promotion blocked: residual sensitive data in package content",
+                tipo=tipos[0],
+            )
+
 
 def promover_pacote(pacote: dict, caminho_origem: Path | str | None = None, base_dir: Path | str | None = None) -> str:
     """Moves the approved .lng and .md package to brain_publico/<dominio_semantico>/, updates the index, and credits merit (Eva)."""
     base = Path(base_dir) if base_dir else ROOT
+    _validar_gates_promocao(pacote, base)
     dominio = pacote.get("dominio_semantico", "geral")
     
     shard_dir = base / "brain_publico" / dominio

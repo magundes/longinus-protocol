@@ -15,6 +15,13 @@ def _so_digitos(valor: str) -> str:
     return re.sub(r"\D", "", valor)
 
 
+_INVISIVEIS_RE = re.compile(r"[\u200b-\u200f\u2060\ufeff\x00]")
+
+
+def normalizar_invisiveis(texto: str) -> str:
+    return _INVISIVEIS_RE.sub("", texto)
+
+
 def _luhn_valido_digitos(digits: str) -> bool:
     if not digits.isdigit() or len(digits) < 2:
         return False
@@ -352,11 +359,13 @@ def _resolver_sobreposicoes(matches: list[tuple[int, int, str]]) -> list[tuple[i
 
 
 def detectar_tipos_globais(texto: str) -> list[str]:
+    texto = normalizar_invisiveis(texto)
     selecionados = _resolver_sobreposicoes(_coletar_matches(texto))
     return sorted({cat for _, _, cat in selecionados})
 
 
 def redigir_globais(texto: str) -> tuple[str, dict[str, int]]:
+    texto = normalizar_invisiveis(texto)
     selecionados = _resolver_sobreposicoes(_coletar_matches(texto))
     if not selecionados:
         return texto, {}
