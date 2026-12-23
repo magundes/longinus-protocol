@@ -1,0 +1,32 @@
+{
+  "versao_protocolo": "0.1.0-fase1",
+  "no": {
+    "nome": "no-estacionario-publico",
+    "modo": "bancada"
+  },
+  "env_fallback": "",
+  "nomes_proprios": [],
+  "motores": [
+    {
+      "nome": "gemini",
+      "tipo": "gemini",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent",
+      "modelo": "gemini-3.5-flash-lite",
+      "chave_env": "GEMINI_API_KEY",
+      "timeout_s": 60
+    },
+    {
+      "nome": "deepseek",
+      "tipo": "openai",
+      "url": "https://api.deepseek.com/chat/completions",
+      "modelo": "deepseek-chat",
+      "chave_env": "DEEPSEEK_API_KEY",
+      "timeout_s": 60
+    }
+  ],
+  "diretorios": {
+    "brain_privado": "brain_privado",
+    "brain_publico": "brain_publico",
+    "quarentena": "quarentena"
+  }
+}
